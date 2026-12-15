@@ -1,0 +1,2928 @@
+﻿
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\CMakeLists.txt ====================
+# Generated Cmake Pico project file
+
+cmake_minimum_required(VERSION 3.13)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
+if(WIN32)
+    set(USERHOME $ENV{USERPROFILE})
+else()
+    set(USERHOME $ENV{HOME})
+endif()
+set(sdkVersion 2.3.1)
+set(toolchainVersion 15_2_Rel1)
+set(picotoolVersion 2.3.1)
+set(picoVscode ${USERHOME}/.pico-sdk/cmake/pico-vscode.cmake)
+if (EXISTS ${picoVscode})
+    include(${picoVscode})
+endif()
+# ====================================================================================
+set(PICO_BOARD pico CACHE STRING "Board type")
+
+# Pull in Raspberry Pi Pico SDK (must be before project)
+include(pico_sdk_import.cmake)
+
+project(Robot_lau_kinh_code C CXX ASM)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Initialise the Raspberry Pi Pico SDK
+pico_sdk_init()
+
+# Add executable
+add_executable(Robot_lau_kinh_code
+    src/main.c
+    src/hardware/limit_switch.c
+    src/hardware/motor.c
+    src/hardware/pressure_sensor.c
+    src/hardware/pressure_sensor_adc.c
+    src/hardware/robot_init.c
+    src/hardware/encoder.c
+    src/hardware/imu_bmi088.c
+    src/control/pid.c
+    src/control/cmd_control.c
+    src/control/nrf24l01.c
+    src/control/uart_pizero.c
+    src/control/pio_i2c.c
+    # Đường dẫn đúng theo thư mục thực tế lib/bmi08x:
+    lib/bmi08x/bmi08a.c
+    lib/bmi08x/bmi08g.c
+    lib/bmi08x/bmi08xa.c
+)
+
+pico_set_program_name(Robot_lau_kinh_code "Robot_lau_kinh_code")
+pico_set_program_version(Robot_lau_kinh_code "0.1")
+
+# Modify the below lines to enable/disable output over UART/USB
+pico_enable_stdio_uart(Robot_lau_kinh_code 0)
+pico_enable_stdio_usb(Robot_lau_kinh_code 1)
+
+# KHAI BÁO CÁC ĐƯỜNG DẪN TÌM KIẾM FILE HEADER (.H)
+target_include_directories(Robot_lau_kinh_code PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}
+    ${CMAKE_CURRENT_LIST_DIR}/include
+    ${CMAKE_CURRENT_LIST_DIR}/include/control
+    ${CMAKE_CURRENT_LIST_DIR}/include/hardware
+    ${CMAKE_CURRENT_LIST_DIR}/lib
+    ${CMAKE_CURRENT_LIST_DIR}/lib/bmi08x
+)
+
+# LIÊN KẾT TẤT CẢ NGOẠI VI PICO SDK VÀ TOÁN HỌC
+target_link_libraries(Robot_lau_kinh_code 
+    pico_stdlib
+    pico_multicore
+    hardware_spi
+    hardware_i2c
+    hardware_pwm
+    hardware_gpio
+    hardware_timer
+    hardware_clocks
+    hardware_uart
+    hardware_adc
+    hardware_pio
+)
+
+pico_add_extra_outputs(Robot_lau_kinh_code)
+pico_generate_pio_header(Robot_lau_kinh_code ${CMAKE_CURRENT_LIST_DIR}/i2c.pio)
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\control\cmd_control.h ====================
+#ifndef PROTOCOL_H
+#define PROTOCOL_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#define IDENTIFICATION_BYTE   0xAA  // Byte định danh
+#define VUNGCHETTREN 5
+#define VUNGCHETDUOI -5
+// GÓI LỆNH TỪ TAY CẦM GỬI ĐẾN ROBOT
+typedef struct {
+    uint8_t identi;         // Byte định danh, bắt buộc bằng IDENTIFICATION_BYTE
+
+    // Tín hiệu Joystick (Chuẩn hóa từ -100 đến +100)
+    int8_t  joy_x;          // Trục X: -100 (rẽ trái hết cỡ) đến +100 (rẽ phải hết cỡ)
+    int8_t  joy_y;          // Trục Y: -100 (lùi hết cỡ) đến +100 (tiến hết cỡ)
+
+    // Các cờ nút bấm chức năng (đóng gói trong đúng 1 byte)
+    uint8_t btn_emergency  : 1; // 1: Dừng khẩn cấp
+    uint8_t btn_pump_off   : 1; // 1: Tắt quạt hút (chỉ cho phép khi an toàn)
+    uint8_t btn_pump_water : 1; // 1: Bật bơm phun nước lau kính
+    uint8_t btn_clean_motor : 1;
+    uint8_t reserved       : 4; // 4 bit dự phòng
+
+    uint8_t packet_id;      // Bộ đếm số thứ tự gói (0 - 255) phát hiện rớt sóng
+} __attribute__((packed)) RemoteCommand_t; // attribute packed để tránh padding, đảm bảo kích thước gói tin đúng chuẩn
+
+// GÓI PHẢN HỒI TỪ ROBOT VỀ TAY CẦM (Gắn kèm vào ACK Payload)
+typedef struct {
+    uint8_t identi;         // Byte định danh, bắt buộc bằng IDENTIFICATION_BYTE
+    float   chamber_p_kpa;  // Áp suất chênh lệch buồng hút (kPa, số âm)
+    float   tilt_pitch;     // Góc nghiêng trục dọc từ IMU (độ)
+    float   tilt_roll;      // Góc nghiêng trục ngang từ IMU (độ)
+    
+    // Cờ trạng thái an toàn (đóng gói trong 1 byte)
+    uint8_t is_vacuum_safe : 1; // 1: Đủ áp suất âm dính kính, 0: Nguy hiểm
+    uint8_t is_edge_hit    : 1; // 1: Đang chạm công tắc hành trình mép kính
+    uint8_t reserved       : 6;
+} __attribute__((packed)) RobotFeedback_t;
+
+// STRUCT VẬN TỐC ĐẶT CHO 2 BÁNH XÍCH (ĐẦU RA CỦA ARCADE DRIVE)
+typedef struct {
+    float left_target;   // Tỉ lệ vận tốc bánh trái (-1.0f đến +1.0f)
+    float right_target;  // Tỉ lệ vận tốc bánh phải (-1.0f đến +1.0f)
+} TrackVelocity_t;
+
+
+
+// Đóng gói dữ liệu điều khiển từ tay cầm thành gói tin hợp lệ
+void protocol_create_command(
+    RemoteCommand_t *cmd,
+    int8_t joy_x,
+    int8_t joy_y,
+    bool btn_emergency,
+    bool btn_pump_off,
+    bool btn_pump_water,
+    bool btn_clean_motor,
+    uint8_t packet_id
+);
+
+/*
+ Xác thực và kiểm tra tính toàn vẹn của gói tin lệnh nhận được
+ trả về true nếu byte định danh khớp và kích thước chuẩn
+ */
+bool protocol_validate_command(const RemoteCommand_t *cmd);
+
+// Đóng gói dữ liệu trạng thái robot gửi ngược về tay cầm
+
+void protocol_create_feedback(
+    RobotFeedback_t *fb,
+    float chamber_p_kpa,
+    float tilt_pitch,
+    float tilt_roll,
+    bool is_vacuum_safe,
+    bool is_edge_hit
+);
+
+// Xác thực gói tin phản hồi nhận được trên tay cầm
+bool protocol_validate_feedback(const RobotFeedback_t *fb);
+
+/**
+ * @brief Thuật toán Arcade Drive trộn 2 trục Joystick thành tốc độ 2 dải bánh xích
+ * @param joy_x Trục bẻ lái (-100 đến +100)
+ * @param joy_y Trục tiến/lùi (-100 đến +100)
+ * @return TrackVelocity_t Vận tốc tương đối cho xích trái và xích phải (-1.0f đến +1.0f)
+ */
+TrackVelocity_t dieukhien_visai_robot(int8_t joy_x, int8_t joy_y);
+
+#endif // PROTOCOL_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\control\nrf24l01.h ====================
+#ifndef NRF24L01_H
+#define NRF24L01_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "hardware/spi.h"
+
+#define SPI_FREQUENCY_KHZ 8000
+
+// Địa chỉ các thanh ghi của nrf24l01
+#define NRF_REG_CONFIG              0x00
+#define NRF_REG_EN_AA               0x01
+#define NRF_REG_EN_RXADDR           0x02
+#define NRF_REG_SETUP_AW            0x03
+#define NRF_REG_SETUP_RETR          0x04
+#define NRF_REG_RF_CH               0x05
+#define NRF_REG_RF_SETUP            0x06
+#define NRF_REG_STATUS              0x07
+#define NRF_REG_RX_ADDR_P0          0x0A
+#define NRF_REG_TX_ADDR             0x10
+#define NRF_REG_RX_PW_P0            0x11
+#define NRF_REG_FIFO_STATUS         0x17
+#define NRF_REG_DYNPD               0x1C  // Bật dynamic payload từng pipe
+#define NRF_REG_FEATURE             0x1D  // Bật tính năng nâng cao (ACK Payload)
+
+// Tập lệnh SPI
+#define NRF_CMD_R_REGISTER          0x00
+#define NRF_CMD_W_REGISTER          0x20
+#define NRF_CMD_R_RX_PAYLOAD        0x61
+#define NRF_CMD_W_TX_PAYLOAD        0xA0
+#define NRF_CMD_FLUSH_TX            0xE1
+#define NRF_CMD_FLUSH_RX            0xE2
+#define NRF_CMD_W_ACK_PAYLOAD       0xA8  // Nạp dữ liệu vào gói ACK (0xA8 | pipe)
+#define NRF_CMD_NOP                 0xFF
+
+// Các cờ trạng thái
+#define NRF_MASK_RX_DR              (1 << 6) // Đã nhận dữ liệu mới
+#define NRF_MASK_TX_DS              (1 << 5) // Đã gửi thành công (nhận được ACK)
+#define NRF_MASK_MAX_RT             (1 << 4) // Quá số lần thử lại tối đa
+
+typedef struct {
+    spi_inst_t *spi;
+    uint sck_pin;
+    uint tx_pin;    // MOSI
+    uint rx_pin;    // MISO
+    uint csn_pin;   // Chip Select Not
+    uint ce_pin;    // Chip Enable
+    uint irq_pin;   // Chân ngắt ngoài IRQ (GP28)
+} nrf24_config_t;
+
+// Khởi tạo phần cứng và kiểm tra kết nối với NRF24L01 (đã tự bật tính năng ACK Payload)
+bool nrf24_init(const nrf24_config_t *cfg, uint8_t channel);
+
+void nrf24_handle_irq(uint gpio, uint32_t events);
+bool nrf24_has_irq_flag(void);
+void nrf24_clear_irq_flag(void);
+uint8_t nrf24_get_status_clear_irq(void);
+
+void nrf24_open_rx_pipe(const uint8_t *address, uint8_t payload_len);
+void nrf24_start_listening(void);
+void nrf24_stop_listening(void);
+
+bool nrf24_data_available(void);
+void nrf24_read_packet(void *data, uint8_t len);
+
+// HÀM MỚI: Nạp gói dữ liệu phản hồi vào gói ACK trên pipe chỉ định (Pipe 0 mặc định)
+void nrf24_write_ack_payload(uint8_t pipe, const void *data, uint8_t len);
+
+#endif // NRF24L01_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\control\pid.h ====================
+#ifndef PID_H
+#define PID_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    float Kp, Ki, Kd;
+    float OutMin, OutMax;
+    // integral và đạo hàm được giới hạn theo đơn vị đầu ra PID.
+    float integral;
+    float lastInput;
+    float dt;
+    float integralLimit;
+    float derivativeLimit;
+    bool hasLastInput;
+} PID_t;
+
+// Hàm này gọi để Khởi tạo PID với các thông số Kp, Ki, Kd và thời gian lấy mẫu
+void PID_Init(PID_t *pid, float Kp, float Ki, float Kd, float sampleTimeS);
+
+// Hàm này tính toán PID và trả về giá trị đầu ra
+float PID_Compute(PID_t *pid, float setvalue, float returnvalue);
+
+// Hàm này reset PID, đặt lại các giá trị tích phân và đầu vào trước đó
+void PID_reset(PID_t *pid);
+
+// Hàm thiết lập giới hạn đầu ra (OutMin, OutMax) cho bộ điều khiển
+void PID_SetOutputLimits(PID_t *pid, float out_min, float out_max);
+
+#endif
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\control\pio_i2c.h ====================
+#ifndef PIO_I2C_H
+#define PIO_I2C_H
+
+#include "hardware/pio.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+void pio_i2c_init(PIO pio, uint sm, uint pin_sda, uint pin_scl);
+int pio_i2c_write_blocking(PIO pio, uint sm, uint8_t addr, const uint8_t *txbuf, uint len, bool nostop);
+int pio_i2c_read_blocking(PIO pio, uint sm, uint8_t addr, uint8_t *rxbuf, uint len, bool nostop);
+int pio_i2c_read_blocking_ex(PIO pio, uint sm, uint8_t addr, uint8_t *rxbuf, uint len, bool nostop, bool is_repstart);
+#endif // PIO_I2C_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\control\uart_pizero.h ====================
+#ifndef UART_PIZERO_H
+#define UART_PIZERO_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "hardware/uart.h"
+#include "cmd_control.h"
+
+#define UART_FRAME_HEADER_1     0xAA
+#define UART_FRAME_HEADER_2     0x55
+
+// Mã loại gói tin giữa Pi Zero và Pico
+#define PKT_TYPE_COMMAND        0x01   // Pi Zero -> Pico (Lệnh điều khiển)
+#define PKT_TYPE_FEEDBACK       0x02   // Pico -> Pi Zero (Telemetry phản hồi)
+
+/**
+ * @brief Khởi tạo UART với chế độ ngắt nhận RX FIFO (Dùng cho cả 2 bo)
+ * @param uart_id Con trỏ UART (uart0 hoặc uart1)
+ * @param baudrate Tốc độ baud (115200)
+ * @param tx_pin Chân GPIO TX
+ * @param rx_pin Chân GPIO RX
+ */
+void uart_comm_init(uart_inst_t *uart_id, uint32_t baudrate, uint tx_pin, uint rx_pin);
+
+/**
+ * @brief Pi Zero gọi hàm này để bắn lệnh điều khiển sang Pico
+ */
+void uart_comm_send_command(const RemoteCommand_t *cmd);
+
+/**
+ * @brief Pico gọi hàm này để gửi Telemetry cảm biến về lại cho Pi Zero
+ */
+void uart_comm_send_feedback(const RobotFeedback_t *fb);
+
+
+/**
+ * @brief Pico gọi hàm này trong vòng lặp chính để nhận lệnh từ Pi Zero
+ * @return true nếu đã nhận và kiểm tra CRC khớp đúng gói RemoteCommand_t
+ */
+bool uart_comm_receive_command(RemoteCommand_t *cmd);
+
+/**
+ * @brief Pi Zero gọi hàm này trong vòng lặp chính để nhận phản hồi từ Pico
+ * @return true nếu đã nhận và kiểm tra CRC khớp đúng gói RobotFeedback_t
+ */
+bool uart_comm_receive_feedback(RobotFeedback_t *fb);
+
+#endif // UART_PIZERO_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\hardware\encoder.h ====================
+#ifndef ENCODER_H
+#define ENCODER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "pico/stdlib.h"
+
+typedef struct {
+    int pinECD;
+    volatile uint32_t soxung;
+    int32_t soxungtruoc;
+    float tilexung;
+    float rpm;
+    int32_t deltaxung;
+} Encoder_t;
+
+bool Encoder_init(Encoder_t *enc, int pinECD, float tilexung);
+void encoder_handle_irq(uint gpio, uint32_t events);
+float Encoder_to_rpm(Encoder_t *enc, float deltaTime);
+
+#endif // ENCODER_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\hardware\imu_bmi088.h ====================
+#ifndef IMU_BMI088_H
+#define IMU_BMI088_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "hardware/i2c.h"
+
+#define BMI088_ACCEL_ADDR   0x18
+#define BMI088_GYRO_ADDR    0x68
+
+typedef struct {
+    float x;
+    float y;
+    float z;
+} Giatoc_t;
+
+typedef struct {
+    float x;
+    float y;
+    float z;
+} Vantocgoc_t;
+
+/**
+ * @brief Khởi tạo I2C và cấu hình hoạt động cho BMI088 (Accel: ±6g, Gyro: ±2000 dps, ODR: 100Hz)
+ * @param i2c_inst Khối I2C phần cứng (i2c0 hoặc i2c1)
+ * @param sda_pin Chân GPIO cho đường SDA
+ * @param scl_pin Chân GPIO cho đường SCL
+ * @param accel_i2c_addr Địa chỉ I2C của Accelerometer (mặc định 0x18 khi AD0 nối GND)
+ * @param gyro_i2c_addr Địa chỉ I2C của Gyroscope (mặc định 0x68 khi AD0 nối GND)
+ * @return true nếu khởi tạo và cấu hình thành công
+ */
+bool i2c_imu_prepare(i2c_inst_t *i2c_inst, uint8_t sda_pin, uint8_t scl_pin, uint8_t accel_i2c_addr, uint8_t gyro_i2c_addr);
+
+/**
+ * @brief Đọc giá trị gia tốc 3 trục (đơn vị: g)
+ * @return Giatoc_t chứa dữ liệu x, y, z (trả về NAN nếu có lỗi đọc I2C)
+ */
+Giatoc_t imu_read_accel_all(void);
+
+/**
+ * @brief Đọc giá trị vận tốc góc 3 trục (đơn vị: độ/giây - dps)
+ * @return Vantocgoc_t chứa dữ liệu x, y, z (trả về NAN nếu có lỗi đọc I2C)
+ */
+Vantocgoc_t imu_read_gyro_all(void);
+
+#endif // IMU_BMI088_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\hardware\limit_switch.h ====================
+#ifndef LIMIT_SWITCH_H
+#define LIMIT_SWITCH_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "pico/stdlib.h"
+
+// Kiểu con trỏ hàm callback khẩn cấp khi chạm mép
+typedef void (*edge_emergency_callback_t)(uint8_t switch_id);
+
+// Khởi tạo 4 chân GPIO và đăng ký hàm callback khẩn cấp
+void limit_switch_init(const uint8_t pins[4], edge_emergency_callback_t on_touch);
+
+// Gọi bên trong hàm ngắt GPIO toàn cục của main.c
+void limit_switch_handle_irq(uint gpio, uint32_t events);
+
+// Đọc trực tiếp mức logic chân GPIO: trả về true nếu có bất kỳ công tắc nào đang bị đè (mức 0)
+bool limit_switch_is_touched(void);
+
+uint8_t limit_switch_get_mask(void);
+
+#endif // LIMIT_SWITCH_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\hardware\motor.h ====================
+#ifndef MOTOR_H
+#define MOTOR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "pico/stdlib.h"
+
+typedef struct {
+    uint8_t pin_fwd;
+    uint8_t pin_rev;
+    uint slice_fwd;
+    uint chan_fwd;
+    uint slice_rev;
+    uint chan_rev;
+    uint32_t frequency_hz;
+    float duty_cycle;
+} Motor_HBridge_t;
+
+bool motor_hbridge_init(Motor_HBridge_t *motor, uint8_t pin_fwd, uint8_t pin_rev, uint32_t frequency_hz);
+void motor_set_speed(Motor_HBridge_t *motor, float duty_cycle);
+void motor_hbridge_stop(Motor_HBridge_t *motor);
+void motor_hbridge_brake(Motor_HBridge_t *motor);
+
+typedef struct {
+    uint8_t pin_pwm;
+    uint slice_pwm;
+    uint chan_pwm;
+
+    uint8_t pin_fg;
+    uint8_t slice_fg;
+    uint8_t pole_pairs;
+    uint32_t last_time_us;
+    float current_rpm;
+} Vacuum_Motor_t;
+
+bool vacuum_motor_init(Vacuum_Motor_t *vac, uint8_t pin_pwm, uint32_t pwm_freq_hz, uint8_t pin_fg, uint8_t pole_pairs);
+void vacuum_set_power(Vacuum_Motor_t *vac, float duty_percent);
+void vacuum_stop(Vacuum_Motor_t *vac);
+float vacuum_get_rpm(Vacuum_Motor_t *vac);
+uint32_t vacuum_get_fg_frequency(Vacuum_Motor_t *vac);
+
+#endif // MOTOR_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\hardware\pressure_sensor.h ====================
+#ifndef PRESSURE_SENSOR_H
+#define PRESSURE_SENSOR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "hardware/i2c.h"
+
+// Địa chỉ I2C 7-bit cố định của MS5837
+#define MS5837_I2C_ADDR         0x76
+
+// Cấu hình độ phân giải
+typedef enum {
+    MS5837_OSR_256  = 0x00,
+    MS5837_OSR_512  = 0x02,
+    MS5837_OSR_1024 = 0x04,
+    MS5837_OSR_2048 = 0x06,
+    MS5837_OSR_4096 = 0x08,
+    MS5837_OSR_8192 = 0x0A
+} ms5837_osr_t;
+
+// Hàm này khởi tạo cảm biến ms5837
+bool ms5837_init(i2c_inst_t *i2c_inst, uint sda_pin, uint scl_pin, ms5837_osr_t osr);
+/*địa chỉ i2c và độ phân giải cho cảm biến*/
+
+// Hàm này ghi đọc và tính toán giá trị áp suất, nhiệt độ
+bool ms5837_update(void);
+
+// Hàm này lấy giá trị áp suất khí quyển 
+float ms5837_get_pressure_mbar(void);
+
+// Hàm này lấy giá trị nhiệt độ
+float ms5837_get_temperature_c(void);
+
+void ms5837_deinit(void);
+
+#endif
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\hardware\pressure_sensor_adc.h ====================
+#ifndef PRESSURE_SENSOR_ADC_H
+#define PRESSURE_SENSOR_ADC_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "pico/stdlib.h"
+#include "pico/types.h"
+
+/**
+ * @brief Khởi tạo cảm biến áp suất chân không (-100 kPa đến 0 kPa)
+ * @param adc_gpio        Chân GPIO nối ngõ ra analog (GP26, GP27 hoặc GP28)
+ * @param vref_actual     Điện áp tham chiếu thực tế đo được (VD: 3.30f). Truyền <= 0 để mặc định 3.3V.
+ * @param v_offset        Độ lệch điện áp (V_adc - V_thuc_te) (VD: 0.13f).
+ * @param enable_filter   1: Bật lọc nhiễu (Oversampling + EMA) | 0: Tắt lọc (đọc trực tiếp)
+ * @param sample_count    Số lần lấy mẫu trung bình mỗi lần đọc (VD: 8). Bỏ qua nếu enable_filter = 0.
+ * @param sample_delay_us Thời gian trễ giữa các lần lấy mẫu (µs) (VD: 300). Truyền 0 nếu không trễ.
+ */
+bool pressure_sensor_init(uint adc_gpio, float vref_actual, float v_offset,
+                          uint8_t enable_filter, uint16_t sample_count, uint32_t sample_delay_us);
+
+/**
+ * @brief Đọc áp suất hiện tại (đơn vị kPa, dải -100.0 đến 0.0 kPa)
+ */
+float pressure_sensor_read_kpa(void);
+
+#endif // PRESSURE_SENSOR_ADC_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\hardware\robot_init.h ====================
+#ifndef BOOT_MANAGER_H
+#define BOOT_MANAGER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "pico/stdlib.h"
+
+// Chân đèn và còi truyền từ main.c
+typedef struct {
+    uint pin_led_yellow; // Đèn vàng: Chờ lệnh
+    uint pin_led_red;    // Đèn đỏ: Lỗi phần cứng hoặc áp suất
+    uint pin_buzzer;     // Còi báo động
+    uint pin_start;
+} boot_pins_t;
+
+// Trạng thái khởi tạo các module từ main.c
+typedef struct {
+    bool imu_ok;
+    bool pressure_ok;
+    bool uart_ok;
+} boot_modules_status_t;
+
+/**
+ * @brief Khởi tạo các chân GPIO cho LED và còi
+ */
+void boot_manager_init_pins(const boot_pins_t *pins);
+
+/**
+ * @brief Kiểm tra phần cứng: nếu có module lỗi -> Đỏ đèn, hú còi, khóa cứng.
+ */
+void boot_manager_verify_hardware(const boot_pins_t *pins, const boot_modules_status_t *status);
+
+/**
+ * @brief Chờ nhấn giữ nút từ tay cầm, bật quạt hút và kiểm tra độ chênh áp so với p_atm_mbar.
+ * @param pins Cấu hình chân đèn/còi
+ * @param p_atm_mbar Áp suất khí quyển mốc đo từ main.c (đơn vị: mbar)
+ * @param hold_ms Thời gian yêu cầu giữ nút (ms)
+ * @param target_delta_kpa Ngưỡng chênh áp âm cần đạt (ví dụ: -30.0f kPa)
+ * @param btn_pressed Con trỏ hàm kiểm tra nút bấm từ tay cầm (qua NRF24)
+ * @param start_vac Con trỏ hàm bật quạt hút
+ * @param get_p Con trỏ hàm đọc áp suất buồng hút hiện tại (mbar)
+ * @return true nếu buồng hút đạt độ chênh áp an toàn (Bật đèn XANH).
+ */
+bool boot_manager_arm_vacuum_system (
+    const boot_pins_t *pins,
+    float p_atm_mbar,
+    uint32_t hold_ms,
+    float target_delta_kpa,
+    void (*start_vac)(void),
+    float (*get_p)(void)
+);
+
+#endif // BOOT_MANAGER_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\include\config.h ====================
+#ifndef PIN_CONFIG_H
+#define PIN_CONFIG_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "pico/stdlib.h"
+#include "robot_init.h"
+
+// =============================================================================
+// 1. CẤU HÌNH CHÂN GIAO DIỆN NGƯỜI DÙNG & TÍN HIỆU AN TOÀN HỆ THỐNG
+// =============================================================================
+#define PIN_UNUSED                  255
+#define PIN_START                   2       // GP2: Nút nhấn bắt đầu làm việc
+#define PIN_LED_RED                 0       // GP0: LED đỏ báo lỗi/cảnh báo
+#define PIN_LED_YELLOW              1       // GP1: LED vàng báo trạng thái
+#define PIN_BUZZER                  28      // GP28: Còi báo động
+#define PIN_PI_ZERO_READY           19      // GP19: Chân báo sẵn sàng từ Pi Zero (Active-Low)
+
+// Cụm 4 công tắc hành trình mép kính
+#define PIN_LSW_1                   3       // GP3: Công tắc góc/mép 1
+#define PIN_LSW_2                   4       // GP4: Công tắc góc/mép 2
+#define PIN_LSW_3                   5       // GP5: Công tắc góc/mép 3
+#define PIN_LSW_4                   6       // GP6: Công tắc góc/mép 4
+#define LIMIT_SWITCH_PINS           { PIN_LSW_1, PIN_LSW_2, PIN_LSW_3, PIN_LSW_4 }
+
+// =============================================================================
+// 2. CẤU HÌNH ĐỘNG CƠ QUẠT HÚT & BÁNH XÍCH (PWM + ENCODER)
+// =============================================================================
+// Quạt hút áp suất âm
+#define PIN_PWM_PUMP                7       // GP7: Tín hiệu xung PWM điều khiển quạt hút
+#define VACUUM_PWM_FREQ_HZ          25000   // 25 kHz cho quạt hút
+#define VACUUM_POLE_PAIRS           4       // Số cặp cực (tạm chưa dùng)
+#define GIOI_HAN_DUOI_PWM_PUMP      40.0f   // Giới hạn sàn công suất quạt hút (%)
+
+// Cụm động cơ di chuyển - Bánh xích Trái
+#define PIN_PWM_FORWARD_LEFT        8       // GP8: Quay thuận
+#define PIN_PWM_REVERSE_LEFT        9       // GP9: Quay nghịch
+#define PIN_ENC_A_LEFT              10      // GP10: Kênh A Encoder
+#define PIN_ENC_B_LEFT              12      // GP12: Kênh B Encoder
+
+// Cụm động cơ di chuyển - Bánh xích Phải
+#define PIN_PWM_FORWARD_RIGHT       14      // GP14: Quay thuận
+#define PIN_PWM_REVERSE_RIGHT       15      // GP15: Quay nghịch
+#define PIN_ENC_A_RIGHT             11      // GP11: Kênh A Encoder
+#define PIN_ENC_B_RIGHT             13      // GP13: Kênh B Encoder
+
+// Thông số chung truyền động bánh xích
+#define MOTOR_PWM_FREQ_HZ           20000   // 20 kHz cho động cơ di chuyển
+#define ENCODER_PPR_LEFT            756.0f  // Số xung/vòng sau hộp số trái
+#define ENCODER_PPR_RIGHT           756.0f  // Số xung/vòng sau hộp số phải
+
+// =============================================================================
+// 3. CẤU HÌNH CẢM BIẾN ÁP SUẤT ADC (CHÂN KHÔNG BUỒNG HÚT)
+// =============================================================================
+#define PIN_PRESSURE_ADC            27      // GP27: Ngõ vào ADC1 đọc cảm biến áp suất
+#define PRESSURE_VREF_ACTUAL        3.30f   // Điện áp tham chiếu thực tế của Pico (V)
+#define PRESSURE_V_OFFSET           0.13f   // Độ lệch điện áp (V_Pico_đọc - V_đồng_hồ) (V)
+#define PRESSURE_V_ZERO_KPA         3.00f   // Điện áp thực tế của cảm biến tại 0 kPa (V)
+#define PRESSURE_SLOPE_KPA_PER_V    33.334f  // Độ dốc quy đổi (kPa/V)
+#define PRESSURE_FILTER_ENABLE      1       // 1: Bật lọc nhiễu (Oversampling + EMA) | 0: Tắt
+#define PRESSURE_SAMPLE_COUNT       8       // Số mẫu trung bình mỗi lần đọc
+#define PRESSURE_SAMPLE_DELAY_US    300     // Thời gian trễ giữa các lần lấy mẫu (µs)
+
+// =============================================================================
+// 4. CẤU HÌNH GIAO TIẾP (I2C IMU & UART PI ZERO)
+// =============================================================================
+// I2C0: IMU BMI088
+#define PIN_BMI088_SDA              20      // GP20: I2C0 SDA
+#define PIN_BMI088_SCL              21      // GP21: I2C0 SCL
+#define BMI088_ACCEL_ADDR           0x18    // Địa chỉ module gia tốc
+#define BMI088_GYRO_ADDR            0x68    // Địa chỉ module vận tốc góc
+
+// UART0: Giao tiếp với Waveshare RP2040-PiZero
+#define UART_PIZERO_ID              uart0   // Kênh UART0
+#define UART_PIZERO_BAUD            115200  // Tốc độ baud
+#define PIN_PICO_UART_TX            16      // GP16: Pico UART0 TX
+#define PIN_PICO_UART_RX            17      // GP17: Pico UART0 RX
+
+// =============================================================================
+// 5. THÔNG SỐ BỘ ĐIỀU KHIỂN PID
+// =============================================================================
+#define SAMPLE_TIME_PID_S           0.02f   // Chu kỳ tính toán PID (giây = 20ms)
+#define SAMPLE_TIME_PID_MS          20      // Chu kỳ tính toán PID (ms)
+
+// PID bánh trái
+#define KP_LEFT                     80.0f
+#define KI_LEFT                     245.0f
+#define KD_LEFT                     0.1f
+
+// PID bánh phải
+#define KP_RIGHT                    80.0f
+#define KI_RIGHT                    245.0f
+#define KD_RIGHT                    0.1f
+
+// PID quạt hút
+#define KP_PUMP                     0.1f
+#define KI_PUMP                     0.1f
+#define KD_PUMP                     0.1f
+
+// =============================================================================
+// 6. CHU KỲ VÒNG LẶP & NGƯỠNG AN TOÀN VẬN HÀNH
+// =============================================================================
+#define CONTROL_LOOP_DT_MS          20      // Chu kỳ tính toán vận hành (50Hz)
+#define TIME_READ_PRESSURE          20      // Chu kỳ đọc áp suất buồng hút (ms)
+#define TIME_READ_IMU               50      // Chu kỳ đọc cảm biến góc IMU (ms)
+#define TELEMETRY_INTERVAL_MS       50      // Chu kỳ gửi telemetry về Pi Zero (ms)
+#define RF_WATCHDOG_TIMEOUT_MS      500     // Quá 500ms mất tín hiệu -> Dừng khẩn cấp
+
+// Các ngưỡng áp suất chân không (số âm, đơn vị kPa)
+#define VACUUM_HOLD_BTN_MS          1500    // Thời gian nhấn giữ nút Arming (ms)
+#define VACUUM_TARGET_DELTA_KPA     -12.0f  // Áp suất mục tiêu bộ PID duy trì (kPa)
+#define VACUUM_WARN_KPA             -9.0f   // Ngưỡng cảnh báo hở nhẹ -> Dừng chạy, tăng quạt 100%
+#define VACUUM_CRITICAL_KPA         -8.0f   // Ngưỡng nguy hiểm sắp rơi -> Phanh cứng, quạt 100%, hú còi
+
+// =============================================================================
+// 7. ĐỊNH NGHĨA STRUCT DỮ LIỆU & BIẾN DÙNG CHUNG
+// =============================================================================
+// Cấu trúc telemetry trạng thái hệ thống
+typedef struct {
+    float p_atm_mbar_now;   // Áp suất khí quyển mốc (mbar)
+    float chamber_p_kpa;    // Chênh áp buồng hút so với khí quyển (kPa, số âm)
+    bool  is_vacuum_safe;   // Cờ an toàn buồng hút
+    float tilt_pitch;       // Độ nghiêng Pitch IMU (độ)
+    float tilt_roll;        // Độ nghiêng Roll IMU (độ)
+    bool  is_edge_hit;      // Chạm công tắc hành trình
+    bool  emergency_stop;   // Cờ dừng khẩn cấp
+} RobotTelemetryState_t;
+
+// Cấu trúc dữ liệu chia sẻ giữa 2 Core (Core 0 <-> Core 1)
+typedef struct {
+    // 1. Tín hiệu nhận từ tay cầm
+    volatile int8_t  joy_x;
+    volatile int8_t  joy_y;
+    volatile bool    btn_emergency;
+    volatile bool    btn_pump_off;
+    volatile bool    btn_pump_water;
+    volatile bool    is_connected;
+    volatile uint8_t pump_pwm;
+
+    // 2. Trạng thái cảm biến đo đạc
+    volatile float   p_atm_mbar_now;
+    volatile float   chamber_p_kpa;
+    volatile float   tilt_pitch;
+    volatile float   tilt_roll;
+    volatile bool    is_edge_hit;
+
+    // 3. Vận tốc đặt và vận tốc thực tế (RPM)
+    volatile float   set_rpm_trai;
+    volatile float   set_rpm_phai;
+    volatile float   act_rpm_trai;
+    volatile float   act_rpm_phai;
+
+    // 4. Cờ an toàn hệ thống
+    volatile bool    vacuum_safe;
+    volatile bool    emergency_stop;
+    volatile bool    pi_zero_ready;
+} SharedControlData_t;
+
+extern SharedControlData_t data_shared;
+extern const boot_pins_t den_coi_nut;
+
+#endif // PIN_CONFIG_H
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\control\cmd_control.c ====================
+#include "cmd_control.h"
+#include <math.h>
+
+void protocol_create_command(
+    RemoteCommand_t *cmd,
+    int8_t joy_x,
+    int8_t joy_y,
+    bool btn_emergency,
+    bool btn_pump_off,
+    bool btn_pump_water,
+    bool btn_clean_motor,
+    uint8_t packet_id
+) {
+    if (cmd == 0) return;
+
+    cmd->identi         = IDENTIFICATION_BYTE;
+    cmd->joy_x          = joy_x;
+    cmd->joy_y          = joy_y;
+    cmd->btn_emergency  = btn_emergency ? 1 : 0;
+    cmd->btn_pump_off   = btn_pump_off ? 1 : 0;
+    cmd->btn_pump_water = btn_pump_water ? 1 : 0;
+    cmd->btn_clean_motor = btn_clean_motor ? 1 : 0;
+    cmd->reserved       = 0;
+    cmd->packet_id      = packet_id;
+}
+
+bool protocol_validate_command(const RemoteCommand_t *cmd) {
+    if (cmd == 0) return false;
+    return (cmd->identi == IDENTIFICATION_BYTE);
+}
+
+void protocol_create_feedback(
+    RobotFeedback_t *fb,
+    float chamber_p_kpa,
+    float tilt_pitch,
+    float tilt_roll,
+    bool is_vacuum_safe,
+    bool is_edge_hit
+) {
+    if (fb == 0) return;
+
+    fb->identi          = IDENTIFICATION_BYTE;
+    fb->chamber_p_kpa   = chamber_p_kpa;
+    fb->tilt_pitch      = tilt_pitch;
+    fb->tilt_roll       = tilt_roll;
+    fb->is_vacuum_safe  = is_vacuum_safe ? 1 : 0;
+    fb->is_edge_hit     = is_edge_hit ? 1 : 0;
+    fb->reserved        = 0;
+}
+
+bool protocol_validate_feedback(const RobotFeedback_t *fb) {
+    if (fb == 0) return false;
+    return (fb->identi == IDENTIFICATION_BYTE);
+}
+
+TrackVelocity_t dieukhien_visai_robot(int8_t joy_x, int8_t joy_y) {
+    
+    TrackVelocity_t vantoc = {0.0f, 0.0f};
+
+    // Vùng chết tránh robot bị trôi khi thả tay khỏi cần
+    if (joy_x > VUNGCHETDUOI && joy_x < VUNGCHETTREN) joy_x = 0;
+    if (joy_y > VUNGCHETDUOI && joy_y < VUNGCHETTREN) joy_y = 0;
+
+    // Chuẩn hóa Joystick từ [-100, 100] sang [-1.0f, 1.0f]
+    float forward = (float)joy_y / 100.0f; // Trục dọc: Tiến (+) / Lùi (-)
+    float turn    = (float)joy_x / 100.0f; // Trục ngang: Trái (-) / Phải (+)
+
+    // Thuật toán phối hợp vi sai:
+    // Rẽ phải: Xích trái tăng tốc, xích phải giảm tốc
+    // Rẽ trái : Xích trái giảm tốc, xích phải tăng tốc
+
+    float left  = forward + turn;
+    float right = forward - turn;
+
+    // Giới hạn tỉ lệ khi gạt cần chéo góc (không để vượt quá 100% công suất)
+    float max_component = fmaxf(fabsf(left), fabsf(right));
+    if (max_component > 1.0f) {
+        left  /= max_component;
+        right /= max_component;
+    }
+
+    vantoc.left_target  = left;
+    vantoc.right_target = right;
+
+    return vantoc;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\control\nrf24l01.c ====================
+#include "nrf24l01.h"
+#include "hardware/spi.h"
+#include "hardware/gpio.h"
+#include "pico/stdlib.h"
+#include <string.h>
+
+static nrf24_config_t s_cfg;
+static uint8_t s_payload_len = 32;
+static uint8_t s_rx_addr[5] = {0};
+
+static volatile bool s_nrf_irq_flag = false;
+
+static inline void csn_low(void)  { gpio_put(s_cfg.csn_pin, 0); }
+static inline void csn_high(void) { gpio_put(s_cfg.csn_pin, 1); }
+static inline void ce_low(void)   { gpio_put(s_cfg.ce_pin, 0); }
+static inline void ce_high(void)  { gpio_put(s_cfg.ce_pin, 1); }
+
+static void nrf24_write_register(uint8_t reg, uint8_t value) {
+    uint8_t cmd[2];
+    cmd[0] = NRF_CMD_W_REGISTER | (reg & 0x1F);
+    cmd[1] = value;
+    csn_low();
+    spi_write_blocking(s_cfg.spi, cmd, 2);
+    csn_high();
+}
+
+static uint8_t nrf24_read_register(uint8_t reg) {
+    uint8_t cmd = NRF_CMD_R_REGISTER | (reg & 0x1F);
+    uint8_t value = 0;
+    csn_low();
+    spi_write_blocking(s_cfg.spi, &cmd, 1);
+    spi_read_blocking(s_cfg.spi, 0xFF, &value, 1);
+    csn_high();
+    return value;
+}
+
+static void nrf24_write_buffer(uint8_t cmd, const uint8_t *buf, uint8_t len) {
+    csn_low();
+    spi_write_blocking(s_cfg.spi, &cmd, 1);
+    spi_write_blocking(s_cfg.spi, buf, len);
+    csn_high();
+}
+
+static void nrf24_read_buffer(uint8_t cmd, uint8_t *buf, uint8_t len) {
+    csn_low();
+    spi_write_blocking(s_cfg.spi, &cmd, 1);
+    spi_read_blocking(s_cfg.spi, 0xFF, buf, len);
+    csn_high();
+}
+
+static void nrf24_send_command(uint8_t cmd) {
+    csn_low();
+    spi_write_blocking(s_cfg.spi, &cmd, 1);
+    csn_high();
+}
+
+void nrf24_handle_irq(uint gpio, uint32_t events) {
+    if (gpio == s_cfg.irq_pin && (events & GPIO_IRQ_EDGE_FALL)) {
+        s_nrf_irq_flag = true;
+    }
+}
+
+bool nrf24_has_irq_flag(void) {
+    return s_nrf_irq_flag;
+}
+
+void nrf24_clear_irq_flag(void) {
+    s_nrf_irq_flag = false;
+}
+
+uint8_t nrf24_get_status_clear_irq(void) {
+    uint8_t status = nrf24_read_register(NRF_REG_STATUS);
+    nrf24_write_register(NRF_REG_STATUS, NRF_MASK_RX_DR | NRF_MASK_TX_DS | NRF_MASK_MAX_RT);
+    s_nrf_irq_flag = false;
+    return status;
+}
+
+bool nrf24_init(const nrf24_config_t *cfg, uint8_t channel) {
+    s_cfg = *cfg;
+    s_nrf_irq_flag = false;
+
+    gpio_init(s_cfg.ce_pin);
+    gpio_set_dir(s_cfg.ce_pin, GPIO_OUT);
+    ce_low();
+
+    gpio_init(s_cfg.csn_pin);
+    gpio_set_dir(s_cfg.csn_pin, GPIO_OUT);
+    csn_high();
+
+    gpio_init(s_cfg.irq_pin);
+    gpio_set_dir(s_cfg.irq_pin, GPIO_IN);
+    gpio_pull_up(s_cfg.irq_pin);
+
+    spi_init(s_cfg.spi, SPI_FREQUENCY_KHZ * 1000);
+    gpio_set_function(s_cfg.sck_pin, GPIO_FUNC_SPI);
+    gpio_set_function(s_cfg.tx_pin, GPIO_FUNC_SPI);
+    gpio_set_function(s_cfg.rx_pin, GPIO_FUNC_SPI);
+
+    sleep_ms(100);
+
+    nrf24_write_register(NRF_REG_RF_CH, channel);
+    if (nrf24_read_register(NRF_REG_RF_CH) != channel) {
+        return false;
+    }
+
+    nrf24_write_register(NRF_REG_SETUP_RETR, (0x05 << 4) | 0x0F);
+    nrf24_write_register(NRF_REG_RF_SETUP, 0x06); // 1Mbps, 0dBm
+
+    // Bật Auto-ACK và mở Pipe 0
+    nrf24_write_register(NRF_REG_EN_AA, 0x01);
+    nrf24_write_register(NRF_REG_EN_RXADDR, 0x01);
+
+    // BẬT TÍNH NĂNG DYNAMIC PAYLOAD VÀ ACK PAYLOAD TRÊN THANH GHI FEATURE & DYNPD
+    // Bit 2: EN_DPL (Dynamic Payload), Bit 1: EN_ACK_PAY (ACK Payload) -> 0x06
+    nrf24_write_register(NRF_REG_FEATURE, 0x06);
+    nrf24_write_register(NRF_REG_DYNPD, 0x01); // Bật DPL cho Pipe 0
+
+    nrf24_write_register(NRF_REG_STATUS, NRF_MASK_RX_DR | NRF_MASK_TX_DS | NRF_MASK_MAX_RT);
+    nrf24_send_command(NRF_CMD_FLUSH_TX);
+    nrf24_send_command(NRF_CMD_FLUSH_RX);
+
+    // Mở nguồn, cấu hình CRC 2-byte
+    nrf24_write_register(NRF_REG_CONFIG, (1 << 3) | (1 << 2) | (1 << 1));
+    sleep_ms(2);
+
+    return true;
+}
+
+void nrf24_open_rx_pipe(const uint8_t *address, uint8_t payload_len) {
+    memcpy(s_rx_addr, address, 5);
+    s_payload_len = (payload_len > 32) ? 32 : payload_len;
+    nrf24_write_buffer(NRF_CMD_W_REGISTER | NRF_REG_RX_ADDR_P0, address, 5);
+    // Để Auto-ACK phát về đúng địa chỉ, TX_ADDR của Pico cũng phải trùng với Pipe 0
+    nrf24_write_buffer(NRF_CMD_W_REGISTER | NRF_REG_TX_ADDR, address, 5);
+    nrf24_write_register(NRF_REG_RX_PW_P0, s_payload_len);
+}
+
+void nrf24_start_listening(void) {
+    uint8_t cfg = nrf24_read_register(NRF_REG_CONFIG);
+    cfg |= (1 << 0); // PRIM_RX = 1
+    nrf24_write_register(NRF_REG_CONFIG, cfg);
+
+    nrf24_write_register(NRF_REG_STATUS, NRF_MASK_RX_DR | NRF_MASK_TX_DS | NRF_MASK_MAX_RT);
+    ce_high();
+    sleep_us(130);
+}
+
+void nrf24_stop_listening(void) {
+    ce_low();
+    uint8_t cfg = nrf24_read_register(NRF_REG_CONFIG);
+    cfg &= ~(1 << 0); // PRIM_RX = 0
+    nrf24_write_register(NRF_REG_CONFIG, cfg);
+    sleep_us(130);
+}
+
+#define NRF_FIFO_RX_EMPTY  (1 << 0)
+
+bool nrf24_data_available(void) {
+    uint8_t fifo_status = nrf24_read_register(NRF_REG_FIFO_STATUS);
+    return (fifo_status & NRF_FIFO_RX_EMPTY) == 0;
+}
+
+void nrf24_read_packet(void *data, uint8_t len) {
+    if (len > s_payload_len) len = s_payload_len;
+    nrf24_read_buffer(NRF_CMD_R_RX_PAYLOAD, (uint8_t *)data, len);
+    nrf24_write_register(NRF_REG_STATUS, NRF_MASK_RX_DR);
+}
+
+// Hàm ghi ACK Payload
+void nrf24_write_ack_payload(uint8_t pipe, const void *data, uint8_t len) {
+    if (len > 32) len = 32;
+    uint8_t cmd = NRF_CMD_W_ACK_PAYLOAD | (pipe & 0x07);
+    nrf24_write_buffer(cmd, (const uint8_t *)data, len);
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\control\pid.c ====================
+#include "control/pid.h"
+#include <math.h>
+// Hàm này giới hạn giá trị trong khoảng min và max
+static float clamp(float value, float min, float max)
+{
+	if (value < min)
+		return min;
+	if (value > max)
+		return max;
+	return value;
+}
+// Hàm này khởi tạo các giá trị ban đầu của PID,  Kp, Ki, Kd và thời gian lấy mẫu 
+void PID_Init(PID_t *pid, float Kp, float Ki, float Kd, float sampleTimeS)
+{
+	if (pid == 0)
+		return;
+
+	pid->Kp = Kp;
+	pid->Ki = Ki;
+	pid->Kd = Kd;
+    // Thiết lập giá trị đầu ra tối thiểu và tối đa
+	pid->OutMin = 0.0f;
+	pid->OutMax = 100.0f;
+    // Thiết lập giá trị tích phân và đạo hàm tối đa
+	pid->integral = 0.0f;
+	pid->lastInput = 0.0f;
+    // Thiết lập thời gian lấy mẫu, nếu thời gian lấy mẫu <= 0 thì đặt về 0
+	pid->dt = sampleTimeS > 0.0f ? sampleTimeS : 0.0f;
+	pid->integralLimit = 100.0f;
+	pid->derivativeLimit = 100.0f;
+	pid->hasLastInput = false;
+}
+// Hàm này tính toán giá trị đầu ra của PID dựa trên giá trị đặt và giá trị trả về
+float PID_Compute(PID_t *pid, float setvalue, float measurement)
+{
+    // Kiểm tra các điều kiện hợp lệ, nếu không hợp lệ thì trả về 0.0f
+	if (pid == 0 || pid->dt <= 0.0f || pid->OutMin > pid->OutMax)
+		return 0.0f;
+    // out = Kp * error + Ki * integral + Kd * derivative
+	float error = setvalue - measurement; // Sai số
+	float integralDelta = pid->Ki * error * pid->dt; // Tích phân
+	float nextIntegral = pid->integral + integralDelta; // Đầu ra tích phân tiếp theo
+	float derivative = 0.0f; // Đạo hàm
+
+    // Giới hạn giá trị tích phân nếu có giới hạn
+
+	if (pid->integralLimit >= 0.0f)
+		nextIntegral = clamp(nextIntegral,
+							 -pid->integralLimit,
+							 pid->integralLimit);
+    // Tính đạo hàm nếu có giá trị đầu vào trước đó
+	if (pid->hasLastInput)
+	{
+		derivative = -pid->Kd * (measurement - pid->lastInput) / pid->dt;
+		if (pid->derivativeLimit >= 0.0f)
+			derivative = clamp(derivative,
+							   -pid->derivativeLimit,
+							   pid->derivativeLimit);
+	}
+    // Tính giá trị đầu ra của PID
+	float output = pid->Kp * error + nextIntegral + derivative;
+
+	if ((output > pid->OutMax && integralDelta > 0.0f) ||
+		(output < pid->OutMin && integralDelta < 0.0f))
+	{
+		nextIntegral = pid->integral;
+		output = pid->Kp * error + nextIntegral + derivative;
+	}
+
+	pid->integral = nextIntegral;
+	pid->lastInput = measurement;
+	pid->hasLastInput = true;
+
+	return clamp(output, pid->OutMin, pid->OutMax);
+}
+// Thiết lập giới hạn ngõ ra tường minh
+void PID_SetOutputLimits(PID_t *pid, float out_min, float out_max)
+{
+    if (pid == 0 || out_min >= out_max)
+        return;
+
+    pid->OutMin = out_min;
+    pid->OutMax = out_max;
+
+    // Giới hạn tích phân tương thích với dải ngõ ra
+    float max_limit = fmaxf(fabsf(out_min), fabsf(out_max));
+    pid->integralLimit = max_limit;
+
+    // Kẹp lại tích phân nếu đang vượt quá dải mới
+    pid->integral = clamp(pid->integral, -pid->integralLimit, pid->integralLimit);
+}
+
+// Hàm này reset PID
+void PID_reset(PID_t *pid)
+{
+	if (pid == 0)
+		return;
+
+	pid->integral = 0.0f;
+	pid->lastInput = 0.0f;
+	pid->hasLastInput = false;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\control\pio_i2c.c ====================
+#include "pio_i2c.h"
+#include "i2c.pio.h"
+#include "pico/stdlib.h"
+
+enum {
+    I2C_SC0_SD0 = 0,
+    I2C_SC0_SD1,
+    I2C_SC1_SD0,
+    I2C_SC1_SD1
+};
+
+static const uint16_t set_scl_sda_instructions[] = {
+    0xf780, // 0: set pindirs, 0 side 0 [7] -> SCL=0, SDA=0
+    0xf781, // 1: set pindirs, 1 side 0 [7] -> SCL=0, SDA=1
+    0xff80, // 2: set pindirs, 0 side 1 [7] -> SCL=1, SDA=0
+    0xff81  // 3: set pindirs, 1 side 1 [7] -> SCL=1, SDA=1
+};
+
+static bool pio_i2c_check_error(PIO pio, uint sm) {
+    return pio_interrupt_get(pio, sm);
+}
+
+static void pio_i2c_resume_after_error(PIO pio, uint sm) {
+    pio_sm_drain_tx_fifo(pio, sm);
+    pio_sm_exec(pio, sm, (pio->sm[sm].execctrl & PIO_SM0_EXECCTRL_WRAP_BOTTOM_BITS) >> PIO_SM0_EXECCTRL_WRAP_BOTTOM_LSB);
+    pio_interrupt_clear(pio, sm);
+}
+
+static bool pio_i2c_put_or_err(PIO pio, uint sm, uint16_t data) {
+    absolute_time_t timeout = make_timeout_time_ms(5);
+    while (pio_sm_is_tx_fifo_full(pio, sm)) {
+        if (pio_i2c_check_error(pio, sm) || time_reached(timeout)) return false;
+    }
+    if (pio_i2c_check_error(pio, sm)) return false;
+    *(io_rw_16 *)&pio->txf[sm] = data;
+    return true;
+}
+
+static void pio_i2c_start(PIO pio, uint sm) {
+    pio_i2c_put_or_err(pio, sm, 1u << 10);
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC1_SD0]);
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC0_SD0]);
+}
+
+static void pio_i2c_stop(PIO pio, uint sm) {
+    pio_i2c_put_or_err(pio, sm, 2u << 10);
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC0_SD0]);
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC1_SD0]);
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC1_SD1]);
+}
+
+static void pio_i2c_repstart(PIO pio, uint sm) {
+    pio_i2c_put_or_err(pio, sm, 3u << 10); // Thực thi 4 lệnh (X = 3)
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC0_SD1]);
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC1_SD1]);
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC1_SD0]);
+    pio_i2c_put_or_err(pio, sm, set_scl_sda_instructions[I2C_SC0_SD0]);
+}
+
+static bool pio_i2c_wait_idle(PIO pio, uint sm) {
+    absolute_time_t timeout = make_timeout_time_ms(5);
+    pio->fdebug = 1u << (PIO_FDEBUG_TXSTALL_LSB + sm);
+    while (!(pio->fdebug & (1u << (PIO_FDEBUG_TXSTALL_LSB + sm)))) {
+        if (pio_i2c_check_error(pio, sm) || time_reached(timeout)) return false;
+    }
+    return true;
+}
+
+void pio_i2c_init(PIO pio, uint sm, uint pin_sda, uint pin_scl) {
+    uint offset = pio_add_program(pio, &i2c_program);
+    i2c_program_init(pio, sm, offset, pin_sda, pin_scl);
+}
+
+int pio_i2c_write_blocking(PIO pio, uint sm, uint8_t addr, const uint8_t *txbuf, uint len, bool nostop) {
+    int err = 0;
+    pio_i2c_start(pio, sm);
+    pio_i2c_put_or_err(pio, sm, (addr << 2) | 1u);
+
+    for (uint i = 0; i < len; i++) {
+        pio_i2c_put_or_err(pio, sm, (txbuf[i] << 1) | 1u);
+    }
+    if (!nostop) {
+        pio_i2c_stop(pio, sm);
+    }
+
+    if (!pio_i2c_wait_idle(pio, sm) || pio_i2c_check_error(pio, sm)) {
+        err = -1;
+        pio_i2c_resume_after_error(pio, sm);
+        pio_i2c_stop(pio, sm);
+        pio_i2c_wait_idle(pio, sm);
+    }
+    return err ? err : (int)len;
+}
+
+int pio_i2c_read_blocking_ex(PIO pio, uint sm, uint8_t addr, uint8_t *rxbuf, uint len, bool nostop, bool is_repstart) {
+    int err = 0;
+    if (is_repstart) {
+        pio_i2c_repstart(pio, sm);
+    } else {
+        pio_i2c_start(pio, sm);
+    }
+    pio_i2c_put_or_err(pio, sm, (addr << 2) | 3u); // Địa chỉ + Read (1) + Check ACK (1)
+
+    for (uint i = 0; i < len; i++) {
+        bool last = (i == len - 1);
+        uint16_t word = (0xFFu << 1);
+        if (last) {
+            word |= (1u << 9) | 1u;   // final (bit 9) + NACK (bit 0)
+        }
+        pio_i2c_put_or_err(pio, sm, word);
+    }
+    
+    if (!nostop) {
+        pio_i2c_stop(pio, sm);
+    }
+
+    absolute_time_t timeout = make_timeout_time_ms(15);
+    for (uint i = 0; i < len; i++) {
+        while (pio_sm_is_rx_fifo_empty(pio, sm)) {
+            if (pio_i2c_check_error(pio, sm) || time_reached(timeout)) {
+                err = -1;
+                break;
+            }
+        }
+        if (err) break;
+        rxbuf[i] = (uint8_t)pio_sm_get(pio, sm);
+    }
+
+    if (!pio_i2c_wait_idle(pio, sm) || err || pio_i2c_check_error(pio, sm)) {
+        err = -1;
+        pio_i2c_resume_after_error(pio, sm);
+        pio_i2c_stop(pio, sm);
+        pio_i2c_wait_idle(pio, sm);
+    }
+    return err ? err : (int)len;
+}
+
+int pio_i2c_read_blocking(PIO pio, uint sm, uint8_t addr, uint8_t *rxbuf, uint len, bool nostop) {
+    return pio_i2c_read_blocking_ex(pio, sm, addr, rxbuf, len, nostop, false);
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\control\uart_pizero.c ====================
+#include "uart_pizero.h"
+#include "hardware/irq.h"
+#include "hardware/uart.h"
+#include "pico/stdlib.h"
+#include <string.h>
+
+#define RING_BUF_SIZE 256
+
+static uart_inst_t *s_uart = NULL;
+static uint8_t s_rx_ring[RING_BUF_SIZE];
+static volatile uint16_t s_head = 0;
+static volatile uint16_t s_tail = 0;
+
+typedef enum {
+    STATE_WAIT_HEADER_1 = 0,
+    STATE_WAIT_HEADER_2,
+    STATE_WAIT_TYPE,
+    STATE_WAIT_LEN,
+    STATE_WAIT_PAYLOAD,
+    STATE_WAIT_CRC_LOW,
+    STATE_WAIT_CRC_HIGH
+} rx_state_t;
+
+// Thuật toán kiểm tra lỗi CRC16 CCITT
+static uint16_t crc16_ccitt(const uint8_t *data, size_t len) {
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (uint8_t j = 0; j < 8; j++) {
+            if (crc & 0x8000) {
+                crc = (crc << 1) ^ 0x1021;
+            } else {
+                crc = crc << 1;
+            }
+        }
+    }
+    return crc;
+}
+
+// Ngắt nhận ký tự UART đưa vào Ringbuffer
+static void on_uart_rx_irq(void) {
+    uint8_t max_bytes = 32; // Khống chế tối đa 32 byte (bằng cỡ FIFO) để tránh nghẽn CPU
+
+    while (uart_is_readable(s_uart) && max_bytes--) {
+        uint8_t ch = uart_getc(s_uart);
+        uint16_t next_head = (s_head + 1) % RING_BUF_SIZE;
+        if (next_head != s_tail) {
+            s_rx_ring[s_head] = ch;
+            s_head = next_head;
+        }
+    }
+
+    // Xóa các cờ ngắt lỗi phần cứng (Overrun / Break / Parity / Framing) nếu có để chống kẹt ngắt
+    uart_get_hw(s_uart)->icr = UART_UARTICR_OEIC_BITS | UART_UARTICR_BEIC_BITS |
+                               UART_UARTICR_PEIC_BITS | UART_UARTICR_FEIC_BITS |
+                               UART_UARTICR_RTIC_BITS;
+}
+
+void uart_comm_init(uart_inst_t *uart_id, uint32_t baudrate, uint tx_pin, uint rx_pin) {
+    s_uart = uart_id;
+    s_head = 0;
+    s_tail = 0;
+
+    uart_init(s_uart, baudrate);
+
+    gpio_set_function(tx_pin, GPIO_FUNC_UART);
+    gpio_set_function(rx_pin, GPIO_FUNC_UART);
+    gpio_pull_up(rx_pin); // Chống nhiễu thả nổi khi dây RX hở hoặc board kia chưa boot
+
+    uart_set_hw_flow(s_uart, false, false);
+    uart_set_format(s_uart, 8, 1, UART_PARITY_NONE);
+    uart_set_fifo_enabled(s_uart, true);
+
+    uint uart_irq = (uart_get_index(s_uart) == 0) ? UART0_IRQ : UART1_IRQ;
+
+    irq_set_exclusive_handler(uart_irq, on_uart_rx_irq);
+    irq_set_enabled(uart_irq, true);
+    uart_set_irq_enables(s_uart, true, false);
+}
+
+// Hàm truyền gói lệnh từ Pi Zero sang Pico
+void uart_comm_send_command(const RemoteCommand_t *cmd) {
+    if (s_uart == NULL || cmd == NULL) return;
+
+    uint8_t header[4] = {
+        UART_FRAME_HEADER_1,
+        UART_FRAME_HEADER_2,
+        PKT_TYPE_COMMAND,
+        (uint8_t)sizeof(RemoteCommand_t)
+    };
+
+    uint16_t crc = crc16_ccitt((const uint8_t *)cmd, sizeof(RemoteCommand_t));
+    uint8_t crc_bytes[2] = { (uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8) };
+
+    uart_write_blocking(s_uart, header, 4);
+    uart_write_blocking(s_uart, (const uint8_t *)cmd, sizeof(RemoteCommand_t));
+    uart_write_blocking(s_uart, crc_bytes, 2);
+}
+
+// Hàm truyền gói Telemetry từ Pico về Pi Zero
+void uart_comm_send_feedback(const RobotFeedback_t *fb) {
+    if (s_uart == NULL || fb == NULL) return;
+
+    uint8_t header[4] = {
+        UART_FRAME_HEADER_1,
+        UART_FRAME_HEADER_2,
+        PKT_TYPE_FEEDBACK,
+        (uint8_t)sizeof(RobotFeedback_t)
+    };
+
+    uint16_t crc = crc16_ccitt((const uint8_t *)fb, sizeof(RobotFeedback_t));
+    uint8_t crc_bytes[2] = { (uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8) };
+
+    uart_write_blocking(s_uart, header, 4);
+    uart_write_blocking(s_uart, (const uint8_t *)fb, sizeof(RobotFeedback_t));
+    uart_write_blocking(s_uart, crc_bytes, 2);
+}
+
+// Dùng cho Pico: Bóc tách gói lệnh từ Pi Zero
+bool uart_comm_receive_command(RemoteCommand_t *cmd) {
+    if (cmd == NULL) return false;
+
+    static rx_state_t state = STATE_WAIT_HEADER_1;
+    static uint8_t payload_len = 0;
+    static uint8_t rx_cnt = 0;
+    static uint8_t rx_buf[sizeof(RemoteCommand_t)];
+    static uint8_t crc_low = 0;
+
+    while (s_tail != s_head) {
+        uint8_t b = s_rx_ring[s_tail];
+        s_tail = (s_tail + 1) % RING_BUF_SIZE;
+
+        switch (state) {
+            case STATE_WAIT_HEADER_1:
+                if (b == UART_FRAME_HEADER_1) state = STATE_WAIT_HEADER_2;
+                break;
+
+            case STATE_WAIT_HEADER_2:
+                if (b == UART_FRAME_HEADER_2) state = STATE_WAIT_TYPE;
+                else if (b == UART_FRAME_HEADER_1) state = STATE_WAIT_HEADER_2; // Giữ nhịp nếu trùng Header 1
+                else state = STATE_WAIT_HEADER_1;
+                break;
+
+            case STATE_WAIT_TYPE:
+                if (b == PKT_TYPE_COMMAND) state = STATE_WAIT_LEN;
+                else if (b == UART_FRAME_HEADER_1) state = STATE_WAIT_HEADER_2;
+                else state = STATE_WAIT_HEADER_1;
+                break;
+
+            case STATE_WAIT_LEN:
+                if (b == sizeof(RemoteCommand_t)) {
+                    payload_len = b;
+                    rx_cnt = 0;
+                    state = STATE_WAIT_PAYLOAD;
+                } else {
+                    state = (b == UART_FRAME_HEADER_1) ? STATE_WAIT_HEADER_2 : STATE_WAIT_HEADER_1;
+                }
+                break;
+
+            case STATE_WAIT_PAYLOAD:
+                rx_buf[rx_cnt++] = b;
+                if (rx_cnt >= payload_len) {
+                    state = STATE_WAIT_CRC_LOW;
+                }
+                break;
+
+            case STATE_WAIT_CRC_LOW:
+                crc_low = b;
+                state = STATE_WAIT_CRC_HIGH;
+                break;
+
+            case STATE_WAIT_CRC_HIGH: {
+                uint16_t received_crc = ((uint16_t)b << 8) | crc_low;
+                uint16_t calc_crc = crc16_ccitt(rx_buf, payload_len);
+                state = STATE_WAIT_HEADER_1;
+
+                if (received_crc == calc_crc) {
+                    memcpy(cmd, rx_buf, sizeof(RemoteCommand_t));
+                    return true;
+                }
+                break;
+            }
+
+            default:
+                state = STATE_WAIT_HEADER_1;
+                break;
+        }
+    }
+    return false;
+}
+
+// Dùng cho Pi Zero: Bóc tách gói Telemetry từ Pico
+bool uart_comm_receive_feedback(RobotFeedback_t *fb) {
+    if (fb == NULL) return false;
+
+    static rx_state_t state = STATE_WAIT_HEADER_1;
+    static uint8_t payload_len = 0;
+    static uint8_t rx_cnt = 0;
+    static uint8_t rx_buf[sizeof(RobotFeedback_t)];
+    static uint8_t crc_low = 0;
+
+    while (s_tail != s_head) {
+        uint8_t b = s_rx_ring[s_tail];
+        s_tail = (s_tail + 1) % RING_BUF_SIZE;
+
+        switch (state) {
+            case STATE_WAIT_HEADER_1:
+                if (b == UART_FRAME_HEADER_1) state = STATE_WAIT_HEADER_2;
+                break;
+
+            case STATE_WAIT_HEADER_2:
+                if (b == UART_FRAME_HEADER_2) state = STATE_WAIT_TYPE;
+                else if (b == UART_FRAME_HEADER_1) state = STATE_WAIT_HEADER_2;
+                else state = STATE_WAIT_HEADER_1;
+                break;
+
+            case STATE_WAIT_TYPE:
+                if (b == PKT_TYPE_FEEDBACK) state = STATE_WAIT_LEN;
+                else if (b == UART_FRAME_HEADER_1) state = STATE_WAIT_HEADER_2;
+                else state = STATE_WAIT_HEADER_1;
+                break;
+
+            case STATE_WAIT_LEN:
+                if (b == sizeof(RobotFeedback_t)) {
+                    payload_len = b;
+                    rx_cnt = 0;
+                    state = STATE_WAIT_PAYLOAD;
+                } else {
+                    state = (b == UART_FRAME_HEADER_1) ? STATE_WAIT_HEADER_2 : STATE_WAIT_HEADER_1;
+                }
+                break;
+
+            case STATE_WAIT_PAYLOAD:
+                rx_buf[rx_cnt++] = b;
+                if (rx_cnt >= payload_len) {
+                    state = STATE_WAIT_CRC_LOW;
+                }
+                break;
+
+            case STATE_WAIT_CRC_LOW:
+                crc_low = b;
+                state = STATE_WAIT_CRC_HIGH;
+                break;
+
+            case STATE_WAIT_CRC_HIGH: {
+                uint16_t received_crc = ((uint16_t)b << 8) | crc_low;
+                uint16_t calc_crc = crc16_ccitt(rx_buf, payload_len);
+                state = STATE_WAIT_HEADER_1;
+
+                if (received_crc == calc_crc) {
+                    memcpy(fb, rx_buf, sizeof(RobotFeedback_t));
+                    return true;
+                }
+                break;
+            }
+
+            default:
+                state = STATE_WAIT_HEADER_1;
+                break;
+        }
+    }
+    return false;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\hardware\encoder.c ====================
+#include "hardware/encoder.h"
+#include <math.h>
+#include "hardware/gpio.h"
+
+#define MAX_GPIO_PINS 30
+
+static Encoder_t *s_encoder_map[MAX_GPIO_PINS] = {NULL};
+
+bool Encoder_init(Encoder_t *enc, int pinECD, float tilexung) {
+    if (enc == NULL || pinECD < 0 || pinECD >= MAX_GPIO_PINS || tilexung <= 0.0f) {
+        return false;
+    }
+
+    gpio_init((uint)pinECD);
+    gpio_set_dir((uint)pinECD, GPIO_IN);
+
+    enc->pinECD = pinECD;
+    enc->tilexung = tilexung;
+    enc->soxung = 0;
+    enc->soxungtruoc = 0;
+    enc->deltaxung = 0;
+    enc->rpm = 0.0f;
+
+    s_encoder_map[pinECD] = enc;
+    return true;
+}
+
+void encoder_handle_irq(uint gpio, uint32_t events) {
+    if (gpio < MAX_GPIO_PINS && s_encoder_map[gpio] != NULL) {
+        if (events & GPIO_IRQ_EDGE_RISE) {
+            s_encoder_map[gpio]->soxung++;
+        }
+    }
+}
+
+float Encoder_to_rpm(Encoder_t *enc, float deltaTime) {
+    if (enc == NULL || !isfinite(deltaTime) || deltaTime <= 0.0f ||
+        !isfinite(enc->tilexung) || enc->tilexung <= 0.0f) {
+        return 0.0f;
+    }
+
+    uint32_t current_count = enc->soxung;
+    enc->deltaxung = (int32_t)(current_count - (uint32_t)enc->soxungtruoc);
+    enc->soxungtruoc = (int32_t)current_count;
+
+    float revo = (float)enc->deltaxung / enc->tilexung;
+    enc->rpm = (revo * 60.0f) / deltaTime;
+
+    return enc->rpm;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\hardware\imu_bmi088.c ====================
+#include "imu_bmi088.h"
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <math.h>
+
+#include "pico/stdlib.h"
+#include "hardware/i2c.h"
+
+#include "bmi08x.h"
+#include "bmi08_defs.h"
+
+static struct bmi08_dev bmi088 = {0};
+
+#define BAUDRATE_I2C_KHZ    100
+
+static i2c_inst_t *imu_i2c = NULL;
+static uint8_t accel_addr = 0;
+static uint8_t gyro_addr = 0;
+static bool initialized = false;
+
+static BMI08_INTF_RET_TYPE imu_read(uint8_t reg, uint8_t *data, uint32_t len, void *userdata) {
+    if (userdata == NULL || data == NULL || len == 0 || imu_i2c == NULL) {
+        return PICO_ERROR_GENERIC;
+    }
+
+    uint8_t dev_addr = *(uint8_t *)userdata;
+    absolute_time_t timeout = make_timeout_time_us(30000);
+
+    // Ghi địa chỉ thanh ghi cần đọc
+    int ret = i2c_write_blocking_until(imu_i2c, dev_addr, &reg, 1, true, timeout);
+    if (ret != 1) {
+        return PICO_ERROR_GENERIC;
+    }
+
+    // Đọc dữ liệu thực tế và so sánh với đúng số byte yêu cầu
+    ret = i2c_read_blocking_until(imu_i2c, dev_addr, data, (size_t)len, false, timeout);
+    if (ret != (int)len) {
+        return PICO_ERROR_GENERIC;
+    }
+
+    return BMI08_INTF_RET_SUCCESS;
+}
+
+static BMI08_INTF_RET_TYPE imu_write(uint8_t reg, const uint8_t *data, uint32_t len, void *userdata) {
+    if (userdata == NULL || (data == NULL && len > 0) || imu_i2c == NULL) {
+        return PICO_ERROR_GENERIC;
+    }
+
+    uint8_t dev_addr = *(uint8_t *)userdata;
+    uint8_t buffer[len + 1];
+    buffer[0] = reg;
+    for (uint32_t i = 0; i < len; i++) {
+        buffer[i + 1] = data[i];
+    }
+
+    absolute_time_t timeout = make_timeout_time_us(30000);
+    int ret = i2c_write_blocking_until(imu_i2c, dev_addr, buffer, len + 1, false, timeout);
+    if (ret != (int)(len + 1)) {
+        return PICO_ERROR_GENERIC;
+    }
+
+    // Thời gian trễ bắt buộc khi can thiệp vào thanh ghi nguồn của Accelerometer
+    if (dev_addr == accel_addr && (reg == 0x7C || reg == 0x7D)) {
+        sleep_ms(10);
+    }
+
+    return BMI08_INTF_RET_SUCCESS;
+}
+
+static void imu_delay(uint32_t period_us, void *userdata) {
+    (void)userdata;
+    sleep_us(period_us);
+}
+
+bool i2c_imu_prepare(i2c_inst_t *i2c_inst, uint8_t sda_pin, uint8_t scl_pin, uint8_t accel_i2c_addr, uint8_t gyro_i2c_addr) {
+    if (initialized || i2c_inst == NULL) return false;
+
+    imu_i2c = i2c_inst;
+    accel_addr = accel_i2c_addr;
+    gyro_addr = gyro_i2c_addr;
+
+    // 1. Cấu hình phần cứng I2C
+    i2c_init(imu_i2c, BAUDRATE_I2C_KHZ * 1000);
+    gpio_set_function(sda_pin, GPIO_FUNC_I2C);
+    gpio_set_function(scl_pin, GPIO_FUNC_I2C);
+    gpio_pull_up(sda_pin);
+    gpio_pull_up(scl_pin);
+
+    // 2. Đánh thức Accelerometer trước để sẵn sàng nhận lệnh
+    uint8_t wake_cmd[2] = {0x7D, 0x04}; // ACC_PWR_CTRL = Active (0x04)
+    i2c_write_blocking(imu_i2c, accel_addr, wake_cmd, 2, false);
+    sleep_ms(50); // Chờ 50ms cho mạch đo ổn định
+
+    // 3. Khởi tạo cấu trúc dữ liệu cho thư viện Bosch
+    bmi088 = (struct bmi08_dev){0};
+    bmi088.intf = BMI08_I2C_INTF;
+    bmi088.variant = BMI088_VARIANT;
+    bmi088.intf_ptr_accel = &accel_addr;
+    bmi088.intf_ptr_gyro = &gyro_addr;
+    bmi088.read = imu_read;
+    bmi088.write = imu_write;
+    bmi088.delay_us = imu_delay;
+    bmi088.read_write_len = 32;
+
+    if (bmi08xa_init(&bmi088) != BMI08_OK) {
+        goto fail;
+    }
+
+    if (bmi08g_init(&bmi088) != BMI08_OK) {
+        goto fail;
+    }
+
+    // 4. Cấu hình chế độ nguồn
+    bmi088.accel_cfg.power = BMI08_ACCEL_PM_ACTIVE;
+    if (bmi08a_set_power_mode(&bmi088) != BMI08_OK) {
+        goto fail;
+    }
+    sleep_ms(20);
+
+    bmi088.gyro_cfg.power = BMI08_GYRO_PM_NORMAL;
+    if (bmi08g_set_power_mode(&bmi088) != BMI08_OK) {
+        goto fail;
+    }
+    sleep_ms(20);
+
+    // 5. Cấu hình dải đo và tần số lấy mẫu (ODR)
+    bmi088.accel_cfg.odr = BMI08_ACCEL_ODR_100_HZ;
+    bmi088.accel_cfg.bw = BMI08_ACCEL_BW_NORMAL;
+    bmi088.accel_cfg.range = BMI088_ACCEL_RANGE_6G;
+
+    bmi088.gyro_cfg.odr = BMI08_GYRO_BW_12_ODR_100_HZ;
+    bmi088.gyro_cfg.bw = BMI08_GYRO_BW_12_ODR_100_HZ;
+    bmi088.gyro_cfg.range = BMI08_GYRO_RANGE_2000_DPS;
+
+    if (bmi08xa_set_meas_conf(&bmi088) != BMI08_OK) goto fail;
+    if (bmi08g_set_meas_conf(&bmi088) != BMI08_OK) goto fail;
+
+    sleep_ms(30);
+    initialized = true;
+    return true;
+
+fail:
+    initialized = false;
+    i2c_deinit(imu_i2c);
+    imu_i2c = NULL;
+    bmi088 = (struct bmi08_dev){0};
+    return false;
+}
+
+Giatoc_t imu_read_accel_all(void) {
+    if (!initialized) return (Giatoc_t){NAN, NAN, NAN};
+
+    struct bmi08_sensor_data data = {0};
+    if (bmi08a_get_data(&data, &bmi088) != BMI08_OK) {
+        return (Giatoc_t){NAN, NAN, NAN};
+    }
+
+    // Thang đo ±6g: 1g = 32768 / 6 = 5461 LSB/g
+    Giatoc_t accel;
+    accel.x = ((float)data.x * 6.0f) / 32768.0f;
+    accel.y = ((float)data.y * 6.0f) / 32768.0f;
+    accel.z = ((float)data.z * 6.0f) / 32768.0f;
+    return accel;
+}
+
+Vantocgoc_t imu_read_gyro_all(void) {
+    if (!initialized) return (Vantocgoc_t){NAN, NAN, NAN};
+
+    struct bmi08_sensor_data data = {0};
+    if (bmi08g_get_data(&data, &bmi088) != BMI08_OK) {
+        return (Vantocgoc_t){NAN, NAN, NAN};
+    }
+
+    // Thang đo ±2000 dps: độ nhạy 16.384 LSB / (deg/s)
+    Vantocgoc_t gyro;
+    gyro.x = (float)data.x / 16.384f;
+    gyro.y = (float)data.y / 16.384f;
+    gyro.z = (float)data.z / 16.384f;
+    return gyro;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\hardware\limit_switch.c ====================
+#include "limit_switch.h"
+#include "hardware/gpio.h"
+
+#define DEBOUNCE_DELAY_US 20000 // Khử rung 20ms
+
+static uint8_t s_pins[4];
+static edge_emergency_callback_t s_callback = NULL;
+static volatile uint32_t s_last_time[4] = {0, 0, 0, 0};
+
+void limit_switch_init(const uint8_t pins[4], edge_emergency_callback_t on_touch) {
+    s_callback = on_touch;
+    uint32_t now = time_us_32();
+
+    for (uint8_t i = 0; i < 4; i++) {
+        s_pins[i] = pins[i];
+        s_last_time[i] = now - DEBOUNCE_DELAY_US;
+
+        gpio_init(s_pins[i]);
+        gpio_set_dir(s_pins[i], GPIO_IN);
+        gpio_pull_up(s_pins[i]);
+    }
+}
+
+void limit_switch_handle_irq(uint gpio, uint32_t events) {
+    (void)events; // Tránh cảnh báo unused parameter
+    uint32_t now = time_us_32();
+
+    for (uint8_t i = 0; i < 4; i++) {
+        if (gpio == s_pins[i]) {
+            if ((now - s_last_time[i]) > DEBOUNCE_DELAY_US) {
+                s_last_time[i] = now;
+                if (s_callback != NULL) {
+                    s_callback(i); // Báo ngay ID công tắc chạm mép cho main
+                }
+            }
+            break;
+        }
+    }
+}
+
+bool limit_switch_is_touched(void) {
+    for (uint8_t i = 0; i < 4; i++) {
+        if (gpio_get(s_pins[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t limit_switch_get_mask(void) {
+    uint8_t mask = 0;
+    for (uint8_t i = 0; i < 4; i++) {
+        // Công tắc đè xuống kéo GND (mức 0) -> tích cực mức 1 trong bitmask
+        if (gpio_get(s_pins[i]) == 0) {
+            mask |= (1 << i);
+        }
+    }
+    return mask;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\hardware\motor.c ====================
+#include "hardware/motor.h"
+#include <math.h>
+#include "hardware/pwm.h"
+#include "hardware/clocks.h"
+
+#define PWM_WRAP_VAL 999U
+#define PIN_UNUSED 255
+static bool configure_pwm_pin(uint pin, uint32_t freq_hz, uint *slice_out, uint *chan_out) {
+    if (pin > 28) return false;
+
+    gpio_set_function(pin, GPIO_FUNC_PWM);
+    uint slice = pwm_gpio_to_slice_num(pin);
+    uint chan = pwm_gpio_to_channel(pin);
+
+    uint32_t sys_clk = clock_get_hz(clk_sys);
+    float div = (float)sys_clk / ((float)freq_hz * (PWM_WRAP_VAL + 1U));
+    if (div < 1.0f || div > 255.9375f) return false;
+
+    pwm_config cfg = pwm_get_default_config();
+    pwm_config_set_clkdiv(&cfg, div);
+    pwm_config_set_wrap(&cfg, PWM_WRAP_VAL);
+    pwm_init(slice, &cfg, true);
+    pwm_set_chan_level(slice, chan, 0);
+
+    *slice_out = slice;
+    *chan_out = chan;
+    return true;
+}
+
+bool motor_hbridge_init(Motor_HBridge_t *motor, uint8_t pin_fwd, uint8_t pin_rev, uint32_t frequency_hz) {
+    if (motor == NULL || frequency_hz == 0) return false;
+
+    motor->pin_fwd = pin_fwd;
+    motor->pin_rev = pin_rev;
+    motor->frequency_hz = frequency_hz;
+    motor->duty_cycle = 0.0f;
+
+    if (!configure_pwm_pin(pin_fwd, frequency_hz, &motor->slice_fwd, &motor->chan_fwd)) return false;
+    if (!configure_pwm_pin(pin_rev, frequency_hz, &motor->slice_rev, &motor->chan_rev)) return false;
+
+    motor_hbridge_stop(motor);
+    return true;
+}
+
+void motor_set_speed(Motor_HBridge_t *motor, float duty_cycle) {
+    if (motor == NULL) return;
+
+    if (duty_cycle > 100.0f) duty_cycle = 100.0f;
+    if (duty_cycle < -100.0f) duty_cycle = -100.0f;
+
+    motor->duty_cycle = duty_cycle;
+    uint16_t pwm_level = (uint16_t)(roundf(fabsf(duty_cycle) * 10.0f));
+    if (pwm_level > (PWM_WRAP_VAL + 1U)) {
+        pwm_level = PWM_WRAP_VAL + 1U;
+    }
+
+    if (duty_cycle > 0.0f) {
+        pwm_set_chan_level(motor->slice_rev, motor->chan_rev, 0);
+        pwm_set_chan_level(motor->slice_fwd, motor->chan_fwd, pwm_level);
+    } else if (duty_cycle < 0.0f) {
+        pwm_set_chan_level(motor->slice_fwd, motor->chan_fwd, 0);
+        pwm_set_chan_level(motor->slice_rev, motor->chan_rev, pwm_level);
+    } else {
+        motor_hbridge_stop(motor);
+    }
+}
+
+void motor_hbridge_stop(Motor_HBridge_t *motor) {
+    if (motor == NULL) return;
+    motor->duty_cycle = 0.0f;
+    pwm_set_chan_level(motor->slice_fwd, motor->chan_fwd, 0);
+    pwm_set_chan_level(motor->slice_rev, motor->chan_rev, 0);
+}
+
+void motor_hbridge_brake(Motor_HBridge_t *motor) {
+    if (motor == NULL) return;
+    motor->duty_cycle = 0.0f;
+    pwm_set_chan_level(motor->slice_fwd, motor->chan_fwd, PWM_WRAP_VAL + 1U);
+    pwm_set_chan_level(motor->slice_rev, motor->chan_rev, PWM_WRAP_VAL + 1U);
+}
+
+bool vacuum_motor_init(Vacuum_Motor_t *vac, uint8_t pin_pwm, uint32_t pwm_freq_hz, uint8_t pin_fg, uint8_t pole_pairs) {
+    if (vac == NULL || pin_pwm > 28) {
+        return false;
+    }
+
+    vac->pin_pwm = pin_pwm;
+    vac->current_rpm = 0.0f;
+
+    // 1. Cấu hình chân xuất xung PWM
+    if (!configure_pwm_pin(pin_pwm, pwm_freq_hz, &vac->slice_pwm, &vac->chan_pwm)) {
+        return false;
+    }
+
+    // 2. Kiểm tra nếu có dùng chân FG thì mới cấu hình bộ đếm PWM
+    if (pin_fg != PIN_UNUSED && pin_fg <= 28) {
+        // RP2040 chỉ đếm xung ngõ vào trên kênh B (các chân GPIO lẻ: 1, 3, 5, 7,...)
+        if (pin_fg % 2 == 0 || pole_pairs == 0) {
+            return false;
+        }
+
+        vac->pin_fg = pin_fg;
+        vac->pole_pairs = pole_pairs;
+        vac->last_time_us = time_us_32();
+
+        vac->slice_fg = (uint8_t)pwm_gpio_to_slice_num(pin_fg);
+        gpio_set_function(pin_fg, GPIO_FUNC_PWM);
+        gpio_pull_up(pin_fg);
+
+        pwm_config cfg_fg = pwm_get_default_config();
+        pwm_config_set_clkdiv_mode(&cfg_fg, PWM_DIV_B_RISING);
+        pwm_config_set_wrap(&cfg_fg, 0xFFFF);
+        pwm_init(vac->slice_fg, &cfg_fg, true);
+        pwm_set_counter(vac->slice_fg, 0);
+    } else {
+        vac->pin_fg = PIN_UNUSED;
+        vac->pole_pairs = 0;
+    }
+
+    vacuum_stop(vac);
+    return true;
+}
+
+void vacuum_set_power(Vacuum_Motor_t *vac, float duty_percent) {
+    if (vac == NULL) return;
+    if (duty_percent < 0.0f) duty_percent = 0.0f;
+    if (duty_percent > 100.0f) duty_percent = 100.0f;
+
+    uint16_t level = (uint16_t)(roundf(duty_percent * 10.0f));
+    if (level > (PWM_WRAP_VAL + 1U)) {
+        level = PWM_WRAP_VAL + 1U;
+    }
+
+    pwm_set_chan_level(vac->slice_pwm, vac->chan_pwm, level);
+}
+
+void vacuum_stop(Vacuum_Motor_t *vac) {
+    if (vac == NULL) return;
+    pwm_set_chan_level(vac->slice_pwm, vac->chan_pwm, 0);
+}
+
+float vacuum_get_rpm(Vacuum_Motor_t *vac) {
+    if (vac == NULL || vac->pole_pairs == 0) return 0.0f;
+
+    uint32_t now = time_us_32();
+    uint32_t dt_us = now - vac->last_time_us;
+    if (dt_us < 5000) return vac->current_rpm;
+
+    uint16_t pulses = pwm_get_counter(vac->slice_fg);
+    pwm_set_counter(vac->slice_fg, 0);
+    vac->last_time_us = now;
+
+    vac->current_rpm = ((float)pulses * 60000000.0f) / ((float)dt_us * (float)vac->pole_pairs);
+    return vac->current_rpm;
+}
+
+uint32_t vacuum_get_fg_frequency(Vacuum_Motor_t *vac) {
+    if (vac == NULL || vac->pole_pairs == 0) return 0;
+    return (uint32_t)roundf((vac->current_rpm * (float)vac->pole_pairs) / 60.0f);
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\hardware\pressure_sensor.c ====================
+#include "pressure_sensor.h"
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <math.h>
+
+#include "pico/stdlib.h"
+#include "hardware/i2c.h"
+
+#define baurate_i2c_kHz 400
+#define MS5837_CMD_RESET        0x1E
+#define MS5837_CMD_PROM_READ    0xA0
+#define MS5837_CMD_ADC_READ     0x00
+
+// Lệnh cơ sở chuyển đổi ADC (D1: Áp suất, D2: Nhiệt độ)
+#define MS5837_CMD_CONVERT_D1   0x40
+#define MS5837_CMD_CONVERT_D2   0x50
+
+static ms5837_osr_t current_osr = MS5837_OSR_4096;
+static i2c_inst_t *press_i2c = NULL;
+static bool initialized = false; // biến xem đã khoier tạo chưa
+static uint8_t ms5837_adr = 0; // Địa chỉ thanh ghi của module gia tốc
+
+// Biến lưu kết quả sau khi bù trừ bậc 2
+static float g_pressure_mbar = NAN;
+static float g_temperature_c = NAN;
+// Mảng lưu trữ 8 từ nhớ PROM:
+
+// C[0]: CRC + Factory | C[1]..C[6]: Hệ số hiệu chuẩn | C[7]: Dùng cho CR
+static uint16_t C[8] = {0};
+
+// Hàm kiểm tra CRC-4 chuẩn của hãng MS5837
+static uint8_t ms5837_crc4(uint16_t n_prom[]) {
+    int cnt;
+    unsigned int n_rem = 0;
+    unsigned char n_bit;
+
+    // Lưu lại từ n_prom[0] gốc và tạm xóa 4-bit CRC đầu để tính toán
+    uint16_t n_prom_orig = n_prom[0];
+    n_prom[0] = ((n_prom[0]) & 0x0FFF);
+    n_prom[7] = 0; // Giá trị bổ sung đặt bằng 0
+
+    for (cnt = 0; cnt < 16; cnt++) {
+        if (cnt % 2 == 1) {
+            n_rem ^= (unsigned short)((n_prom[cnt >> 1]) & 0x00FF);
+        } else {
+            n_rem ^= (unsigned short)(n_prom[cnt >> 1] >> 8);
+        }
+
+        for (n_bit = 8; n_bit > 0; n_bit--) {
+            if (n_rem & (0x8000)) {
+                n_rem = (n_rem << 1) ^ 0x3000;
+            } else {
+                n_rem = (n_rem << 1);
+            }
+        }
+    }
+
+    n_rem = ((n_rem >> 12) & 0x000F);
+    n_prom[0] = n_prom_orig; // Phục hồi lại giá trị gốc
+
+    return (uint8_t)(n_rem ^ 0x00);
+}
+// Lấy thời gian trễ tối đa (ms) cần thiết để ADC chuyển đổi xong theo OSR (Datasheet trang 2)
+static uint32_t ms5837_get_conversion_delay_ms(ms5837_osr_t osr) {
+    switch (osr) {
+        case MS5837_OSR_256:  return 1;  // Tối đa 0.56 ms]
+        case MS5837_OSR_512:  return 2;  // Tối đa 1.10 ms
+        case MS5837_OSR_1024: return 3;  // Tối đa 2.17 ms
+        case MS5837_OSR_2048: return 5;  // Tối đa 4.32 ms
+        case MS5837_OSR_4096: return 9;  // Tối đa 8.61 ms
+        case MS5837_OSR_8192: return 18; // Tối đa 17.20 ms
+        default: return 9;
+    }
+}
+
+// Hàm gửi lệnh chuyển đổi và đọc giá trị 24-bit từ ADC
+static bool ms5837_read_adc(uint8_t cmd, uint32_t *result) {
+
+    // Gửi lệnh kích hoạt ADC chuyển đổi (D1 hoặc D2)
+    int ret = i2c_write_blocking(press_i2c, MS5837_I2C_ADDR, &cmd, 1, false);
+    if (ret != 1) return false;
+
+    // Chờ phần cứng ADC thực hiện chuyển đổi
+    sleep_ms(ms5837_get_conversion_delay_ms(current_osr));
+
+    // Gửi lệnh yêu cầu đọc kết quả ADC (0x00)
+    uint8_t read_cmd = MS5837_CMD_ADC_READ;
+    ret = i2c_write_blocking(press_i2c, MS5837_I2C_ADDR, &read_cmd, 1, true);
+    if (ret != 1) return false;
+
+    // Nhận 3 byte dữ liệu trả về từ cảm biến
+    uint8_t buffer[3];
+    ret = i2c_read_blocking(press_i2c, MS5837_I2C_ADDR, buffer, 3, false);
+    if (ret != 3) return false;
+
+    // Ghép 3 byte
+    *result = ((uint32_t)buffer[0] << 16) | ((uint32_t)buffer[1] << 8) | buffer[2];
+    return true;
+}
+
+bool ms5837_init(i2c_inst_t *i2c_inst, uint sda_pin, uint scl_pin, ms5837_osr_t osr) {
+
+    if (initialized || i2c_inst == NULL) return false;
+
+    press_i2c = i2c_inst;
+    current_osr = osr;
+
+    // 1. Cấu hình chân GPIO sang chế độ I2C
+    gpio_set_function(sda_pin, GPIO_FUNC_I2C);
+    gpio_set_function(scl_pin, GPIO_FUNC_I2C);
+    gpio_pull_up(sda_pin);
+    gpio_pull_up(scl_pin);
+
+    // tần số i2c
+    i2c_init(press_i2c, baurate_i2c_kHz * 1000);
+
+    // Gửi lệnh Reset để nạp dữ liệu PROM vào thanh ghi nội bộ của cảm biến
+    uint8_t reset_cmd = MS5837_CMD_RESET;
+    int ret = i2c_write_blocking(press_i2c, MS5837_I2C_ADDR, &reset_cmd, 1, false);
+    /*Hàm ghi i2c chờ chặn nghĩa là khi làm xong nhiệm vụ nó mới đi tới câu lệnh tiếp theo dc*/
+    if (ret != 1) {
+        // Cảm biến không phản hồi xung ACK
+        printf("[MS5837] Khong the gui lenh RESET den cam bien MS5837\r\n");
+        return false;
+    }
+
+    sleep_ms(10); // Datasheet khuyến nghị
+
+    //Đọc 7 từ nhớ PROM (Từ địa chỉ 0 đến 6, mỗi từ 16-bit MSB-first)
+    for (uint8_t i = 0; i < 7; i++) {
+
+        uint8_t prom_cmd = MS5837_CMD_PROM_READ + (i << 1);
+        /*CRC + Factory, C1-C6 tương, hs C7 đương 0xA0 -> 0xAE, các bit cố định là 1 0 1 0 Ad2 Ad1 Ad0 0
+        3 bit Ad2,1,0 tạo thành 8 tổ hợp, PROM chỉ nhận các bit chẵn <=> 0xA0,0xA2...*/
+        
+        // Ghi lệnh đọc các thông số hiệu chỉnh của nsx C1-C6 ở PROM
+        ret = i2c_write_blocking(press_i2c, MS5837_I2C_ADDR, &prom_cmd, 1, true);
+        if (ret != 1) return false;
+
+        // Đọc 2 byte dữ liệu trả về vì cảm biến chỉ có thể trả vê 2 byte mỗi lần
+        uint8_t data_1byte[2];
+        ret = i2c_read_blocking(press_i2c, MS5837_I2C_ADDR, data_1byte, 2, false);
+        if (ret != 2) {
+            return false;
+        }
+
+        // Ghép 2 byte thành số nguyên 16-bit (MSB trước, LSB sau)
+        C[i] = ((uint16_t)data_1byte[0] << 8) | data_1byte[1];
+    }
+
+    //Kiểm tra tính toàn vẹn của dữ liệu hiệu chuẩn bằng thuật toán CRC-4 datasheet
+    uint8_t crc_read = (C[0] >> 12) & 0x0F; // 4 bit đầu của C[0] là mã CRC lưu từ nhà máy
+    uint8_t crc_calc = ms5837_crc4(C);
+
+    if (crc_calc != crc_read) return false; // lỗi
+
+    initialized = true;
+    return true;
+
+}
+
+bool ms5837_update(void) {
+
+    if (!initialized) return false;
+
+    uint32_t D1_raw = 0; // Giá trị thô của Áp suất (24-bit)
+    uint32_t D2_raw = 0; // Giá trị thô của Nhiệt độ (24-bit)
+
+    // Đọc áp suất thô D1
+    if (!ms5837_read_adc(MS5837_CMD_CONVERT_D1 + current_osr, &D1_raw)) {
+        return false;
+    }
+
+    // Đọc nhiệt độ thô D2
+    if (!ms5837_read_adc(MS5837_CMD_CONVERT_D2 + current_osr, &D2_raw)) {
+        return false;
+    }
+
+    // ---------------- THUẬT TOÁN BÙ NHIỆT BẬC 1 (Datasheet trang 7) ----------------
+    // dT = D2 - C5 * 2^8
+    int32_t dT = (int32_t)D2_raw - ((int32_t)C[5] << 8);
+
+    // TEMP = 2000 + dT * C6 / 2^23 (Đơn vị: 0.01 độ C)
+    int32_t TEMP = 2000 + (int32_t)(((int64_t)dT * (int64_t)C[6]) >> 23);
+
+    // OFF = C2 * 2^17 + (C4 * dT) / 2^6
+    int64_t OFF = ((int64_t)C[2] << 17) + (((int64_t)C[4] * (int64_t)dT) >> 6);
+    // SENS = C1 * 2^16 + (C3 * dT) / 2^7
+    int64_t SENS = ((int64_t)C[1] << 16) + (((int64_t)C[3] * (int64_t)dT) >> 7);
+
+    // ---------------- THUẬT TOÁN BÙ NHIỆT BẬC 2 (Datasheet trang 8) ----------------
+    int64_t Ti = 0;
+    int64_t OFFi = 0;
+    int64_t SENSi = 0;
+
+    // Kiểm tra vùng nhiệt độ thấp (< 20°C, tương đương TEMP < 2000)
+    if (TEMP < 2000) {
+        // Ti = 11 * dT^2 / 2^35
+        Ti = (11 * ((int64_t)dT * (int64_t)dT)) >> 35;
+
+        int64_t temp_diff = (int64_t)TEMP - 2000;
+        int64_t temp_diff_sq = temp_diff * temp_diff;
+
+        // OFFi = 31 * (TEMP - 2000)^2 / 2^3
+        OFFi = (31 * temp_diff_sq) >> 3;
+
+        // SENSi = 63 * (TEMP - 2000)^2 / 2^5
+        SENSi = (63 * temp_diff_sq) >> 5;
+    }
+
+    int64_t OFF2 = OFF - OFFi;
+    int64_t SENS2 = SENS - SENSi;
+
+    // TEMP2 = (TEMP - Ti) / 100 [°C]
+    int32_t TEMP2 = TEMP - (int32_t)Ti;
+    g_temperature_c = (float)TEMP2 / 100.0f;
+
+    // P = ((D1 * SENS2 / 2^21 - OFF2) / 2^15) / 100 [mbar]
+    int64_t P2 = (((((int64_t)D1_raw * SENS2) >> 21) - OFF2) >> 15);
+    g_pressure_mbar = (float)P2 / 100.0f;
+
+    return true;
+}
+
+// Lấy giá trị áp suất của lần cập nhật thành công gần nhất, đơn vị mbar.
+float ms5837_get_pressure_mbar(void)
+{
+    return g_pressure_mbar;
+}
+
+// Lấy giá trị nhiệt độ của lần cập nhật thành công gần nhất, đơn vị °C.
+float ms5837_get_temperature_c(void)
+{
+    return g_temperature_c;
+}
+
+void ms5837_deinit(void) {
+    initialized = false;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\hardware\pressure_sensor_adc.c ====================
+#include "pressure_sensor_adc.h"
+#include <math.h>
+#include "pico/stdlib.h"
+#include "hardware/adc.h"
+#include "pico/types.h"
+
+#define DEFAULT_VREF            3.3f
+#define EMA_ALPHA               0.25f   // Hệ số làm mượt EMA khi bật lọc
+#define V_ZERO_KPA              3.00f   // Điện áp thực tế tại 0 kPa (V)
+#define SLOPE_KPA_PER_V         (100.0f / V_ZERO_KPA) // 33.3333 kPa/V
+
+static uint s_adc_channel = 0;
+static float s_vref = DEFAULT_VREF;
+static float s_v_offset = 0.0f;         // Độ lệch điện áp (V_adc - V_thuc_te)
+static bool s_filter_enabled = false;
+static uint16_t s_sample_count = 1;
+static uint32_t s_sample_delay_us = 0;
+
+// Biến trạng thái bộ lọc Median-3 và EMA
+static float s_med_buf[3] = { NAN, NAN, NAN };
+static uint8_t s_med_idx = 0;
+static float s_filtered_kpa = NAN;
+static bool s_initialized = false;
+
+// Hàm lọc trung vị 3 điểm triệt tiêu gai nhiễu xung nhọn tức thời
+static inline float median3(float a, float b, float c) {
+    if ((a <= b && b <= c) || (c <= b && b <= a)) return b;
+    if ((b <= a && a <= c) || (c <= a && a <= b)) return a;
+    return c;
+}
+
+bool pressure_sensor_init(uint adc_gpio, float vref_actual, float v_offset,
+                          uint8_t enable_filter, uint16_t sample_count, uint32_t sample_delay_us) {
+    if (adc_gpio < 26 || adc_gpio > 28) return false;
+
+    s_adc_channel = adc_gpio - 26;
+    s_vref = (vref_actual > 0.0f) ? vref_actual : DEFAULT_VREF;
+    s_v_offset = v_offset;
+    s_filter_enabled = (enable_filter == 1);
+
+    if (s_filter_enabled) {
+        s_sample_count = (sample_count > 0) ? sample_count : 1;
+        s_sample_delay_us = sample_delay_us;
+    } else {
+        s_sample_count = 1;
+        s_sample_delay_us = 0;
+    }
+
+    // Reset trạng thái các bộ lọc
+    s_med_buf[0] = NAN;
+    s_med_buf[1] = NAN;
+    s_med_buf[2] = NAN;
+    s_med_idx = 0;
+    s_filtered_kpa = NAN;
+
+    adc_init();
+    adc_gpio_init(adc_gpio);
+    s_initialized = true;
+    return true;
+}
+
+float pressure_sensor_read_kpa(void) {
+    if (!s_initialized) return NAN;
+
+    adc_select_input(s_adc_channel);
+    (void)adc_read(); // Bỏ 1 mẫu đầu sau khi chuyển kênh ADC
+
+    float raw_val = 0.0f;
+
+    if (s_filter_enabled && s_sample_count > 1) {
+        uint32_t sum = 0;
+        for (uint16_t i = 0; i < s_sample_count; i++) {
+            sum += adc_read();
+            if (s_sample_delay_us > 0 && i < s_sample_count - 1) {
+                sleep_us(s_sample_delay_us);
+            }
+        }
+        raw_val = (float)sum / (float)s_sample_count;
+    } else {
+        raw_val = (float)adc_read();
+    }
+
+    // Tính điện áp ADC và trừ đi độ chênh lệch thực tế so với đồng hồ
+    float voltage = ((raw_val / 4095.0f) * s_vref) - s_v_offset;
+    if (voltage < 0.0f) voltage = 0.0f;
+
+    // Quy đổi tuyến tính: 3.00V -> 0.0 kPa, 0.00V -> -100.0 kPa
+    float kpa = (voltage - V_ZERO_KPA) * SLOPE_KPA_PER_V;
+
+    if (kpa < -100.0f) kpa = -100.0f;
+    if (kpa > 10.0f)   kpa = 10.0f;
+
+    // Nếu tắt lọc -> trả về kết quả trực tiếp ngay lập tức
+    if (!s_filter_enabled) {
+        return kpa;
+    }
+
+    // TẦNG 1: Lọc trung vị 3 mẫu (Median-3) loại bỏ xung nhiễu đột biến
+    s_med_buf[s_med_idx] = kpa;
+    s_med_idx = (s_med_idx + 1) % 3;
+
+    float med_kpa = kpa;
+    if (!isnan(s_med_buf[0]) && !isnan(s_med_buf[1]) && !isnan(s_med_buf[2])) {
+        med_kpa = median3(s_med_buf[0], s_med_buf[1], s_med_buf[2]);
+    }
+
+    // TẦNG 2: Lọc thông thấp EMA làm mượt gợn sóng nhỏ
+    if (isnan(s_filtered_kpa)) {
+        s_filtered_kpa = med_kpa;
+    } else {
+        s_filtered_kpa = (EMA_ALPHA * med_kpa) + ((1.0f - EMA_ALPHA) * s_filtered_kpa);
+    }
+
+    return s_filtered_kpa;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\hardware\robot_init.c ====================
+#include "robot_init.h"
+#include <stdio.h>
+#include <math.h>
+
+static void set_indicators(const boot_pins_t *p, bool y, bool r, bool bz) {
+    gpio_put(p->pin_led_yellow, y);
+    gpio_put(p->pin_led_red,    r);
+    gpio_put(p->pin_buzzer,     bz);
+}
+
+static void lock_system_error(const boot_pins_t *p, const char *msg) {
+    
+    set_indicators(p, false, true, true); // Đèn ĐỎ + CÒI
+    printf("\r\n[FATAL] %s\r\n[LOCK] He thong bi khoa. Tat nguon de khoi dong lai.\r\n", msg);
+    while (1) tight_loop_contents(); // vòng lặp vô tận
+}
+
+void boot_manager_init_pins(const boot_pins_t *p) {
+    // 1. Khởi tạo nút bấm vật lý trên robot (kéo trở Pull-up nội: nhấn = mức 0)
+    gpio_init(p->pin_start);
+    gpio_set_dir(p->pin_start, GPIO_IN);
+    gpio_pull_up(p->pin_start);
+
+    // 2. Khởi tạo các chân LED và còi ngõ ra
+    const uint out_pins[] = {p->pin_led_yellow, p->pin_led_red, p->pin_buzzer};
+    for (int i = 0; i < 3; i++) {
+        gpio_init(out_pins[i]);
+        gpio_set_dir(out_pins[i], GPIO_OUT);
+    }
+    set_indicators(p, false, false, false);
+}
+
+void boot_manager_verify_hardware(const boot_pins_t *p, const boot_modules_status_t *s) {
+    const struct { bool ok; const char *name; } checks[] = {
+        {s->imu_ok,        "IMU BMI088"},
+        {s->pressure_ok,   "Ap suat"},
+        {s->uart_ok,        "UART_piZero"},
+    };
+
+    bool has_err = false;
+    for (int i = 0; i < 3; i++) {
+        if (!checks[i].ok) {
+            printf(" [!] Loi module: %s\r\n", checks[i].name);
+            has_err = true;
+        }
+    }
+
+    if (has_err) lock_system_error(p, "Khoi tao phan cung that bai!");
+    printf("[BOOT] Kiem tra phan cung 100%% OK!\r\n");
+}
+
+bool boot_manager_arm_vacuum_system(
+    const boot_pins_t *p, float p_air_kpa, uint32_t hold_ms_target, float target_delta_kpa,
+    void (*start_vac)(void), float (*get_p)(void)
+) {
+    set_indicators(p, true, false, false); // Bật đèn VÀNG (Chờ người dùng ấn giữ nút)
+
+    // 1. Kiểm tra trạng thái nhấn giữ nút trực tiếp từ chân GPIO của Pico
+    uint32_t t_press = 0;
+    while (1) {
+        bool is_pressed = (gpio_get(p->pin_start) == 0);
+
+        if (is_pressed) {
+            if (!t_press) {
+                t_press = to_ms_since_boot(get_absolute_time());
+            } else if (to_ms_since_boot(get_absolute_time()) - t_press >= 500) {
+                break;
+            }
+        } else {
+            t_press = 0;
+        }
+        sleep_ms(10);
+    }
+
+    // 2. Kích hoạt động cơ quạt hút
+    printf("[VACUUM] Kich hoat dong co quat hut...\r\n");
+    start_vac();
+
+    // 3. Theo dõi áp suất buồng chân không trong 3.5 giây (đơn vị: kPa)
+    uint32_t t_start = to_ms_since_boot(get_absolute_time());
+    while (to_ms_since_boot(get_absolute_time()) - t_start < hold_ms_target) {
+        float p_now = get_p();
+        if (!isnan(p_now)) {
+            float delta_p_kpa = p_now - p_air_kpa;
+            if (delta_p_kpa <= target_delta_kpa) {
+                set_indicators(p, false, false, false); // Tắt hết đèn - ARM thành công
+                printf("[ARMED] Bam kinh dat yeu cau (Delta: %.2f kPa). Cho phep bat dau dieu khien!\r\n", delta_p_kpa);
+                return true;
+            }
+        }
+        sleep_ms(50);
+    }
+
+    lock_system_error(p, "Hut chan khong that bai! Ap suat am khong dat yeu cau.");
+    return false;
+}
+
+==================== D:\Do_an_tot_nghiep\Robot_lau_kinh_code\src\main.c ====================
+#include <stdio.h>
+#include <stdbool.h>
+#include <math.h>
+
+#include "pico/stdlib.h"
+#include "pico/multicore.h"
+#include "hardware/spi.h"
+#include "hardware/i2c.h"
+#include "hardware/gpio.h"
+
+#include "config.h"
+#include "limit_switch.h"
+#include "motor.h"
+#include "pressure_sensor_adc.h"
+#include "robot_init.h"
+#include "encoder.h"
+#include "imu_bmi088.h"
+#include "pid.h"
+#include "cmd_control.h"
+#include "uart_pizero.h"
+
+// Bật cờ này = 1 để chạy giả lập trên bàn (cho phép 0 kPa hoạt động & bỏ qua bước nhấn nút Arm)
+#define SIMULATE_BENCH_MODE     1
+
+// cấu trúc động cơ
+static Motor_HBridge_t motor_trai;
+static Motor_HBridge_t motor_phai;
+static Vacuum_Motor_t motor_hut;
+
+// cấu trúc đo vận tốc và dieu khiển
+static Encoder_t encA_trai;
+static Encoder_t encA_phai;
+static PID_t P_motor_trai;
+static PID_t P_motor_phai;
+static PID_t P_motor_hut;
+
+// biến áp suất
+static float p_air_kpa = 0.00f;
+
+// biến lưu góc
+float pitch = 0.0f;
+float roll  = 0.0f;
+
+// cam bien bien
+const uint8_t lsw_pins[4] = LIMIT_SWITCH_PINS;
+
+// co cam bien cham bien
+static volatile bool     bien_stop = false;
+
+// struct lưu các trạng thái khởi tạo của các module
+boot_modules_status_t module_init;
+
+// Cờ báo cho phép di chuyển
+static volatile bool cohoatdong = false;
+
+// hàm tính PID buồng hút
+static void control_vacuum_pid(float current_delta_kpa);
+
+// Hàm dừng khẩn cấp
+static void emergency_edge_callback(uint8_t switch_id) {
+    motor_hbridge_brake(&motor_trai);
+    motor_hbridge_brake(&motor_phai);
+}
+
+// Hàm bật quạt hút khi khởi động
+static void start_vacuum(void) {
+    vacuum_set_power(&motor_hut, 100.0f);
+}
+
+// Hàm lấy áp suất nền ban đầu
+float get_pressure_air(void) {
+    float value_pr = 0.0f;
+
+    if (module_init.pressure_ok) {
+        float sum_p = 0.0f;
+        int valid_samples = 0;
+        const int num_samples = 20;
+
+        sleep_ms(10);
+
+        for (int i = 0; i < num_samples; i++) {
+            float p_kpa = pressure_sensor_read_kpa();
+
+            if (!isnan(p_kpa)) {
+                sum_p += p_kpa;
+                valid_samples++;
+            }
+            sleep_ms(5);
+        }
+
+        if (valid_samples > 0) {
+            value_pr = sum_p / (float)valid_samples;
+            printf("[INFO] P_atm co so (offset): %.2f kPa\r\n", value_pr);
+        } else {
+            printf("[WARN] Du lieu ADC khong hop le (NAN), dung mac dinh: %.2f kPa\r\n", value_pr);
+        }
+    } else {
+        printf("[WARN] Khong the doc P_atm, dung gia tri mac dinh: %.2f kPa\r\n", value_pr);
+    }
+
+    return value_pr;
+}
+
+// hàm ngắt toàn cục
+static void centralized_gpio_irq_callback(uint gpio, uint32_t events) {
+    if (gpio >= PIN_LSW_1 && gpio <= PIN_LSW_4) {
+        limit_switch_handle_irq(gpio, events);
+    } else if (gpio == PIN_ENC_A_LEFT || gpio == PIN_ENC_A_RIGHT) {
+        encoder_handle_irq(gpio, events);
+    }
+}
+
+// 1. Hàm đọc và giám sát an toàn áp suất buồng hút (đơn vị: kPa)
+static void task_process_pressure(uint32_t now) {
+    static uint32_t s_last_time_press = 0;
+    static uint8_t  s_press_err_count = 0;
+
+    if (now - s_last_time_press < TIME_READ_PRESSURE) return;
+    s_last_time_press = now;
+
+    float p_now_kpa = pressure_sensor_read_kpa();
+
+    if (!isnan(p_now_kpa)) {
+        s_press_err_count = 0;
+        module_init.pressure_ok = true;
+        data_shared.chamber_p_kpa = p_now_kpa - p_air_kpa;
+    } else {
+        #if SIMULATE_BENCH_MODE
+        data_shared.chamber_p_kpa = 0.00f;
+        #endif
+    }
+
+#if SIMULATE_BENCH_MODE
+    data_shared.vacuum_safe    = true;
+    data_shared.emergency_stop = false;
+    gpio_put(den_coi_nut.pin_led_red, 0);
+    gpio_put(den_coi_nut.pin_buzzer, 0);
+
+    control_vacuum_pid(data_shared.chamber_p_kpa);
+#else
+    if (!isnan(p_now_kpa)) {
+        if (data_shared.chamber_p_kpa <= VACUUM_WARN_KPA) {
+            data_shared.vacuum_safe = true;
+            data_shared.emergency_stop = false;
+            gpio_put(den_coi_nut.pin_led_red, 0);
+            gpio_put(den_coi_nut.pin_buzzer, 0);
+
+            control_vacuum_pid(data_shared.chamber_p_kpa);
+
+        } else if (data_shared.chamber_p_kpa <= VACUUM_CRITICAL_KPA) {
+            data_shared.vacuum_safe = false;
+            data_shared.emergency_stop = false;
+            
+            PID_reset(&P_motor_hut);
+            motor_hbridge_brake(&motor_trai);
+            motor_hbridge_brake(&motor_phai);
+            vacuum_set_power(&motor_hut, 100.0f);
+            
+            gpio_put(den_coi_nut.pin_led_red, 1);
+            gpio_put(den_coi_nut.pin_buzzer, 0);
+
+        } else {
+            data_shared.vacuum_safe = false;
+            data_shared.emergency_stop = true;
+
+            PID_reset(&P_motor_hut);
+            motor_hbridge_brake(&motor_trai);
+            motor_hbridge_brake(&motor_phai);
+            vacuum_set_power(&motor_hut, 100.0f);
+        
+            gpio_put(den_coi_nut.pin_led_red, 1);
+            gpio_put(den_coi_nut.pin_buzzer, 1);
+        }
+    } else {
+        s_press_err_count++;
+        if (s_press_err_count >= 5) {
+            data_shared.vacuum_safe = false;
+            data_shared.emergency_stop = true;
+            module_init.pressure_ok = false;
+
+            PID_reset(&P_motor_hut);
+            motor_hbridge_brake(&motor_trai);
+            motor_hbridge_brake(&motor_phai);
+            vacuum_set_power(&motor_hut, 100.0f);
+
+            gpio_put(den_coi_nut.pin_led_red, 1);
+            gpio_put(den_coi_nut.pin_buzzer, 1);
+        }
+    }
+#endif
+}
+
+// task quản lý imu
+static void task_process_imu(uint32_t now) {
+    static uint32_t s_last_time_imu = 0;
+
+    if (now - s_last_time_imu < TIME_READ_IMU) return;
+    s_last_time_imu = now;
+
+    if (module_init.imu_ok) {
+        Giatoc_t acc = imu_read_accel_all();
+        if (!isnan(acc.x) && !isnan(acc.y) && !isnan(acc.z)) {
+            data_shared.tilt_pitch = atan2f(-acc.x, sqrtf(acc.y * acc.y + acc.z * acc.z)) * 57.29578f;
+            data_shared.tilt_roll  = atan2f(acc.y, acc.z) * 57.29578f;
+        }
+    }
+}
+
+// task quản lý giao tiếp UART với Pi Zero
+static void task_process_pizero_uart(uint32_t now) {
+    static uint32_t s_last_rx_time = 0;
+    static uint32_t s_last_tx_time = 0;
+
+    // 1. NHẬN LỆNH: Dùng WHILE để vét sạch Ring Buffer liên tục và tức thì
+    RemoteCommand_t rx_cmd;
+    uint8_t rx_limit = 8;
+    while (rx_limit-- > 0 && uart_comm_receive_command(&rx_cmd)) {
+        if (protocol_validate_command(&rx_cmd)) {
+            s_last_rx_time = now;
+
+            data_shared.joy_x          = rx_cmd.joy_x;
+            data_shared.joy_y          = rx_cmd.joy_y;
+            data_shared.btn_emergency  = rx_cmd.btn_emergency;
+            data_shared.btn_pump_water = rx_cmd.btn_pump_water;
+            data_shared.is_connected   = true;
+        }
+    }
+
+    // 2. GỬI TELEMETRY: Chạy định kỳ 50ms
+    if (now - s_last_tx_time >= 50) {
+        s_last_tx_time = now;
+
+        RobotFeedback_t fb;
+        data_shared.is_edge_hit = limit_switch_is_touched() || bien_stop;
+        protocol_create_feedback(
+            &fb,
+            data_shared.chamber_p_kpa,
+            data_shared.tilt_pitch,
+            data_shared.tilt_roll,
+            data_shared.vacuum_safe,
+            data_shared.is_edge_hit
+        );
+        uart_comm_send_feedback(&fb);
+    }
+
+    // 3. ĐỌC CHÂN AN TOÀN PHẦN CỨNG & BẬT LED XANH ONBOARD KHI READY (MỨC THẤP)
+    data_shared.pi_zero_ready = (gpio_get(PIN_PI_ZERO_READY) == 0);
+#ifdef PICO_DEFAULT_LED_PIN
+    gpio_put(PICO_DEFAULT_LED_PIN, data_shared.pi_zero_ready ? 1 : 0);
+#endif
+
+    // 4. GIÁM SÁT MẤT TÍN HIỆU
+    bool comm_lost = (s_last_rx_time == 0) || (now - s_last_rx_time > RF_WATCHDOG_TIMEOUT_MS);
+    if (comm_lost || !data_shared.pi_zero_ready) {
+        data_shared.joy_x        = 0;
+        data_shared.joy_y        = 0;
+        data_shared.is_connected = false;
+    }
+}
+
+// hàm tính pid buồng hút
+static void control_vacuum_pid(float current_delta_kpa) {
+    if (!cohoatdong) {
+        vacuum_stop(&motor_hut);
+        PID_reset(&P_motor_hut);
+        return;
+    }
+
+    float target_mag = fabsf(VACUUM_TARGET_DELTA_KPA);
+    float current_mag = (current_delta_kpa < 0.0f) ? fabsf(current_delta_kpa) : 0.0f;
+
+    float pump_pwm = PID_Compute(&P_motor_hut, target_mag, current_mag);
+
+    if (pump_pwm < GIOI_HAN_DUOI_PWM_PUMP) {
+        pump_pwm = GIOI_HAN_DUOI_PWM_PUMP;
+    }
+
+    vacuum_set_power(&motor_hut, pump_pwm);
+}
+
+// Hàm xem pi zero đã sẵn sàng chưa
+bool pizero_ready_init(uint32_t timeout_ms) {
+    gpio_init(PIN_PI_ZERO_READY);
+    gpio_set_dir(PIN_PI_ZERO_READY, GPIO_IN);
+    gpio_pull_up(PIN_PI_ZERO_READY);
+    sleep_us(10);
+
+    uint32_t start_time = to_ms_since_boot(get_absolute_time());
+    while ((to_ms_since_boot(get_absolute_time()) - start_time) <= timeout_ms) {
+        if (gpio_get(PIN_PI_ZERO_READY) == 0) {
+#ifdef PICO_DEFAULT_LED_PIN
+            gpio_put(PICO_DEFAULT_LED_PIN, 1); // Sáng ngay LED xanh khi phát hiện chân Ready = 0
+#endif
+            return true;
+        }
+        sleep_ms(10);
+    }
+
+    return false;
+}
+
+void core1_motion_entry(void) {
+    const float MAX_RPM = 50.0f;
+    uint32_t last_pid_time = to_ms_since_boot(get_absolute_time());
+
+    while (1) {
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+
+        task_process_pressure(now);
+        
+        uint32_t dt_ms = now - last_pid_time;
+        if (dt_ms >= SAMPLE_TIME_PID_MS) {
+            last_pid_time = now;
+            float dt_s = (float)dt_ms * 0.001f;
+
+            // 1: ĐỌC VẬN TỐC THỰC TỪ ENCODER
+            float rpm_trai_fb = Encoder_to_rpm(&encA_trai, dt_s);
+            float rpm_phai_fb = Encoder_to_rpm(&encA_phai, dt_s);
+
+            data_shared.act_rpm_trai = rpm_trai_fb;
+            data_shared.act_rpm_phai = rpm_phai_fb;
+
+            // 2: KIỂM TRA ĐIỀU KIỆN AN TOÀN TỐI CAO
+            bool safety_ok = cohoatdong && 
+                             data_shared.pi_zero_ready && 
+                             data_shared.is_connected && 
+                             data_shared.vacuum_safe && 
+                             !data_shared.btn_emergency;
+
+            if (!safety_ok) {
+                motor_hbridge_brake(&motor_trai);
+                motor_hbridge_brake(&motor_phai);
+                PID_reset(&P_motor_trai);
+                PID_reset(&P_motor_phai);
+
+                data_shared.set_rpm_trai = 0.0f;
+                data_shared.set_rpm_phai = 0.0f;
+                continue;
+            }
+
+            // BƯỚC 3: XỬ LÝ BIÊN KÍNH & GIẢI MÃ JOYSTICK
+            int8_t cmd_x = data_shared.joy_x;
+            int8_t cmd_y = data_shared.joy_y;
+
+            if (bien_stop && cmd_y < -15) {
+                bien_stop = false;
+            }
+
+            bool edge_hit = limit_switch_is_touched() || bien_stop;
+
+            if (edge_hit && cmd_y > 0) {
+                cmd_y = 0;
+            }
+
+            TrackVelocity_t dieukhien = dieukhien_visai_robot(cmd_x, cmd_y);
+
+            float target_rpm_l = dieukhien.left_target * MAX_RPM;
+            float target_rpm_r = dieukhien.right_target * MAX_RPM;
+
+            data_shared.set_rpm_trai = target_rpm_l;
+            data_shared.set_rpm_phai = target_rpm_r;
+
+            if (target_rpm_l < 0.0f) rpm_trai_fb = -rpm_trai_fb;
+            if (target_rpm_r < 0.0f) rpm_phai_fb = -rpm_phai_fb;
+
+            float pwm_left_out  = PID_Compute(&P_motor_trai, target_rpm_l, rpm_trai_fb);
+            float pwm_right_out = PID_Compute(&P_motor_phai, target_rpm_r, rpm_phai_fb);
+
+            if (fabsf(target_rpm_l) < 0.5f && fabsf(target_rpm_r) < 0.5f) {
+                motor_hbridge_brake(&motor_trai);
+                motor_hbridge_brake(&motor_phai);
+                PID_reset(&P_motor_trai);
+                PID_reset(&P_motor_phai);
+            } else {
+                motor_set_speed(&motor_trai, pwm_left_out);
+                motor_set_speed(&motor_phai, pwm_right_out);
+            }
+        }
+    }
+}
+
+int main() {
+    stdio_init_all();
+
+    // Khởi tạo LED xanh tích hợp trên bo mạch Pico (GP25), mặc định tắt
+#ifdef PICO_DEFAULT_LED_PIN
+    gpio_init(PICO_DEFAULT_LED_PIN);
+    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
+    gpio_put(PICO_DEFAULT_LED_PIN, 0);
+#endif
+
+    sleep_ms(1500);
+
+    // Khởi tạo các module động cơ
+    vacuum_motor_init(&motor_hut, PIN_PWM_PUMP, VACUUM_PWM_FREQ_HZ, PIN_UNUSED, 0);
+    motor_hbridge_init(&motor_trai, PIN_PWM_FORWARD_LEFT, PIN_PWM_REVERSE_LEFT, MOTOR_PWM_FREQ_HZ);
+    motor_hbridge_init(&motor_phai, PIN_PWM_FORWARD_RIGHT, PIN_PWM_REVERSE_RIGHT, MOTOR_PWM_FREQ_HZ);
+
+    // khởi tạo các module tính tốc độ
+    Encoder_init(&encA_trai, PIN_ENC_A_LEFT, ENCODER_PPR_LEFT);
+    Encoder_init(&encA_phai, PIN_ENC_A_RIGHT, ENCODER_PPR_RIGHT);
+
+    // pid
+    PID_Init(&P_motor_trai, KP_LEFT, KI_LEFT, KD_LEFT, SAMPLE_TIME_PID_S);
+    PID_SetOutputLimits(&P_motor_trai, -100.0f, 100.0f);
+
+    PID_Init(&P_motor_phai, KP_RIGHT, KI_RIGHT, KD_RIGHT, SAMPLE_TIME_PID_S);
+    PID_SetOutputLimits(&P_motor_phai, -100.0f, 100.0f);
+
+    PID_Init(&P_motor_hut, KP_PUMP, KI_PUMP, KD_PUMP, SAMPLE_TIME_PID_S);
+    PID_SetOutputLimits(&P_motor_hut, 0.0f, 100.0f);
+
+    // Khởi tạo giao tiếp UART với Pi Zero
+    uart_comm_init(UART_PIZERO_ID, UART_PIZERO_BAUD, PIN_PICO_UART_TX, PIN_PICO_UART_RX);
+
+    // Kiểm tra xem Pi Zero đã sẵn sàng chưa (GP19 = LOW)
+    module_init.uart_ok = pizero_ready_init(1000);
+
+    // Giao thức cảm biến I2C
+    module_init.imu_ok = i2c_imu_prepare(i2c0, PIN_BMI088_SDA, PIN_BMI088_SCL, BMI088_ACCEL_ADDR, BMI088_GYRO_ADDR);
+
+    // Khởi tạo cảm biến áp suất ADC
+    module_init.pressure_ok = pressure_sensor_init(PIN_PRESSURE_ADC, PRESSURE_VREF_ACTUAL, PRESSURE_V_OFFSET, 1, 8, 300);
+
+    // Đăng ký ngắt cho cảm biến biên và Encoder
+    gpio_set_irq_enabled_with_callback(PIN_LSW_1, GPIO_IRQ_EDGE_FALL, true, &centralized_gpio_irq_callback);
+    gpio_set_irq_enabled(PIN_LSW_2, GPIO_IRQ_EDGE_FALL, true);
+    gpio_set_irq_enabled(PIN_LSW_3, GPIO_IRQ_EDGE_FALL, true);
+    gpio_set_irq_enabled(PIN_LSW_4, GPIO_IRQ_EDGE_FALL, true);
+
+    gpio_set_irq_enabled(PIN_ENC_A_LEFT, GPIO_IRQ_EDGE_RISE, true);
+    gpio_set_irq_enabled(PIN_ENC_A_RIGHT, GPIO_IRQ_EDGE_RISE, true);
+
+    // khởi tạo cảm biến biên
+    limit_switch_init(lsw_pins, emergency_edge_callback);
+
+    // Đọc giá trị áp suất khí quyển cơ sở
+    p_air_kpa = get_pressure_air();
+
+    // Khởi tạo đèn còi báo
+    boot_manager_init_pins(&den_coi_nut);
+
+#if SIMULATE_BENCH_MODE
+    cohoatdong = true;
+    data_shared.vacuum_safe = true;
+    printf("[SIM] Che do gia lap hoat dong: Bo qua Arming, cho phep chay o 0 kPa!\r\n");
+#else
+    boot_manager_verify_hardware(&den_coi_nut, &module_init);
+    cohoatdong = boot_manager_arm_vacuum_system(&den_coi_nut, p_air_kpa, 1500, -20.0f, start_vacuum, pressure_sensor_read_kpa);
+#endif
+
+    // VÒNG LẶP ĐIỀU KHIỂN CHÍNH CORE 0
+    multicore_launch_core1(core1_motion_entry);
+
+    while (1) {
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+
+        task_process_imu(now);
+        task_process_pizero_uart(now);
+    }
+
+    return 0;
+}

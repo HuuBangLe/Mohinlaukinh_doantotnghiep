@@ -1,0 +1,470 @@
+#include <stdio.h>
+#include <stdbool.h>
+#include <math.h>
+
+#include "pico/stdlib.h"
+#include "pico/multicore.h"
+#include "hardware/spi.h"
+#include "hardware/i2c.h"
+#include "hardware/gpio.h"
+
+#include "config.h"
+#include "limit_switch.h"
+#include "motor.h"
+#include "pressure_sensor_adc.h"
+#include "robot_init.h"
+#include "encoder.h"
+#include "imu_bmi088.h"
+#include "pid.h"
+#include "cmd_control.h"
+#include "uart_pizero.h" // Sử dụng module giao tiếp UART dùng chung với Pi Zero thay cho nrf24l01.h
+
+// cấu trúc động cơ
+static Motor_HBridge_t motor_trai;
+static Motor_HBridge_t motor_phai;
+static Vacuum_Motor_t motor_hut;
+
+// cấu trúc đo vận tốc và dieu khiển
+static Encoder_t encA_trai;
+static Encoder_t encA_phai;
+static PID_t P_motor_trai;
+static PID_t P_motor_phai;
+static PID_t P_motor_hut;
+
+// biến áp suất
+static float p_air_kpa = 0.00f;
+
+// biến lưu góc
+float pitch = 0.0f;
+float roll  = 0.0f;
+
+// cam bien bien
+const uint8_t lsw_pins[4] = LIMIT_SWITCH_PINS;
+
+// co cam bien cham bien
+static volatile bool     bien_stop = false;
+
+// struct lưu các trạng thái khởi tạo của các module
+boot_modules_status_t module_init;
+
+// Cờ báo cho phép di chuyển
+static bool cohoatdong = false;
+
+//hàm tính PID buồng hút
+static void control_vacuum_pid(float current_delta_kpa);
+
+// Hàm dừng khẩn cấp
+static void emergency_edge_callback(uint8_t switch_id) {
+    // Phanh dừng cả 2 động cơ ngay lập tức
+    motor_hbridge_brake(&motor_trai);
+    motor_hbridge_brake(&motor_phai);
+}
+// Hàm bật quạt hút khi khởi động
+static void start_vacuum(void) {
+    vacuum_set_power(&motor_hut, 100.0f);
+}
+
+// Hàm lấy áp suất nền ban đầu
+float get_pressure_air(void) {
+
+    float value_pr = 0.0f; // Mốc 0.00 kPa mặc định nếu cảm biến lỗi
+
+    if (module_init.pressure_ok) {
+        float sum_p = 0.0f;
+        int valid_samples = 0;
+        const int num_samples = 20;
+
+        sleep_ms(10);
+
+        for (int i = 0; i < num_samples; i++) {
+            float p_kpa = pressure_sensor_read_kpa();
+
+            if (!isnan(p_kpa)) {
+                sum_p += p_kpa;
+                valid_samples++;
+            }
+            sleep_ms(5);
+        }
+
+        if (valid_samples > 0) {
+            value_pr = sum_p / (float)valid_samples;
+            printf("[INFO] P_atm co so (offset): %.2f kPa\r\n", value_pr);
+        } else {
+            printf("[WARN] Du lieu ADC khong hop le (NAN), dung mac dinh: %.2f kPa\r\n", value_pr);
+        }
+    } else {
+        printf("[WARN] Khong the doc P_atm, dung gia tri mac dinh: %.2f kPa\r\n", value_pr);
+    }
+
+    return value_pr;
+}
+
+// hàm ngắt toàn cục (Đã xóa bỏ chân IRQ của NRF24)
+static void centralized_gpio_irq_callback(uint gpio, uint32_t events) {
+    if (gpio >= PIN_LSW_1 && gpio <= PIN_LSW_4) {
+        limit_switch_handle_irq(gpio, events); // gọi callback ngắt của cảm biến biên
+
+    } else if (gpio == PIN_ENC_A_LEFT || gpio == PIN_ENC_A_RIGHT) {
+        encoder_handle_irq(gpio, events); // gọi callback ngắt của encoder
+    }
+}
+
+// Các task hoạt động
+// 1. Hàm đọc và giám sát an toàn áp suất buồng hút (đơn vị: kPa)
+static void task_process_pressure(uint32_t now) {
+
+    static uint32_t s_last_time_press = 0;
+    static uint8_t  s_press_err_count = 0;
+
+    if (now - s_last_time_press < TIME_READ_PRESSURE) return; // chưa tới chu kỳ thì out
+
+    s_last_time_press = now;
+
+    // Đọc áp suất tương đối trực tiếp bằng kPa (-100.0 đến 0.0 kPa)
+    float p_now_kpa = pressure_sensor_read_kpa();
+
+    if (!isnan(p_now_kpa)) {
+        s_press_err_count = 0;
+        module_init.pressure_ok = true;
+
+        // Trừ đi áp suất nền ban đầu lúc quạt tắt (p_air_kpa ~ 0.00 kPa) để triệt tiêu sai số offset
+        data_shared.chamber_p_kpa = p_now_kpa - p_air_kpa;
+
+        // kiểm tra
+        if (data_shared.chamber_p_kpa <= VACUUM_WARN_KPA) {
+
+            // 1. VÙNG AN TOÀN: Cho phép di chuyển, bộ PID nắm quyền điều khiển quạt
+            data_shared.vacuum_safe = true;
+            data_shared.emergency_stop = false;
+            gpio_put(den_coi_nut.pin_led_red, 0);
+            gpio_put(den_coi_nut.pin_buzzer, 0);
+
+            control_vacuum_pid(data_shared.chamber_p_kpa); // tính toán pid buồng hút
+
+        } else if (data_shared.chamber_p_kpa <= VACUUM_CRITICAL_KPA) {
+
+            // VÙNG CẢNH BÁO Dừng bánh xe, ngắt PID, ép quạt 100%
+            data_shared.vacuum_safe = false;
+            data_shared.emergency_stop = false;
+            
+            PID_reset(&P_motor_hut);        // Xóa sạch integral và hasLastInput
+            motor_hbridge_brake(&motor_trai);
+            motor_hbridge_brake(&motor_phai);
+            vacuum_set_power(&motor_hut, 100.0f);   // Ép tối đa công suất quạt
+            
+            gpio_put(den_coi_nut.pin_led_red, 1);
+            gpio_put(den_coi_nut.pin_buzzer, 0);
+
+        } else {
+
+            // VÙNG NGUY HIỂM Phanh cứng + Giữ quạt 100% + Còi báo
+            data_shared.vacuum_safe = false;
+            data_shared.emergency_stop = true;
+
+            PID_reset(&P_motor_hut);        // Xóa sạch integral và hasLastInput
+            motor_hbridge_brake(&motor_trai);           // Phanh ngắn mạch cầu H BTS7960
+            motor_hbridge_brake(&motor_phai);
+            vacuum_set_power(&motor_hut, 100.0f);   // Giữ quạt tối đa để hãm rơi
+        
+            gpio_put(den_coi_nut.pin_led_red, 1);
+            gpio_put(den_coi_nut.pin_buzzer, 1);
+        }
+    } else {
+        s_press_err_count++;
+        if (s_press_err_count >= 5) {
+            data_shared.vacuum_safe = false;
+            data_shared.emergency_stop = true;
+            module_init.pressure_ok = false;
+
+            PID_reset(&P_motor_hut);
+            motor_hbridge_brake(&motor_trai);
+            motor_hbridge_brake(&motor_phai);
+            vacuum_set_power(&motor_hut, 100.0f);
+
+            gpio_put(den_coi_nut.pin_led_red, 1);
+            gpio_put(den_coi_nut.pin_buzzer, 1);
+        }
+    }
+}
+
+// task quản lý imu
+static void task_process_imu(uint32_t now) {
+    static uint32_t s_last_time_imu = 0;
+
+    if (now - s_last_time_imu < TIME_READ_IMU) return;
+    s_last_time_imu = now;
+
+    if (module_init.imu_ok) {
+        Giatoc_t acc = imu_read_accel_all();
+        if (!isnan(acc.x) && !isnan(acc.y) && !isnan(acc.z)) {
+            data_shared.tilt_pitch = atan2f(-acc.x, sqrtf(acc.y * acc.y + acc.z * acc.z)) * 57.29578f;
+            data_shared.tilt_roll  = atan2f(acc.y, acc.z) * 57.29578f;
+        }
+    }
+}
+
+// task quản lý giao tiếp UART với Pi Zero
+static void task_process_pizero_uart(uint32_t now) {
+
+    static uint32_t s_last_rx_time = 0;
+    static uint32_t s_last_tx_time = 0;
+
+    // 1. NHẬN LỆNH: Dùng WHILE để vét sạch Ring Buffer liên tục và tức thì
+    RemoteCommand_t rx_cmd;
+    uint8_t rx_limit = 8;
+    while (rx_limit-- > 0 && uart_comm_receive_command(&rx_cmd)) {
+        if (protocol_validate_command(&rx_cmd)) {
+            s_last_rx_time = now;
+
+            data_shared.joy_x          = rx_cmd.joy_x;
+            data_shared.joy_y          = rx_cmd.joy_y;
+            data_shared.btn_emergency  = rx_cmd.btn_emergency;
+            data_shared.btn_pump_off   = rx_cmd.btn_pump_off;
+            data_shared.btn_pump_water = rx_cmd.btn_pump_water;
+            data_shared.is_connected   = true;
+        }
+    }
+
+    // 2. GỬI TELEMETRY: Chỉ khối này mới chạy định kỳ 50ms
+    if (now - s_last_tx_time >= 50) {
+        s_last_tx_time = now;
+
+        RobotFeedback_t fb;
+        data_shared.is_edge_hit = limit_switch_is_touched() || bien_stop;
+        protocol_create_feedback(
+            &fb,
+            data_shared.chamber_p_kpa,
+            data_shared.tilt_pitch,
+            data_shared.tilt_roll,
+            data_shared.vacuum_safe,
+            data_shared.is_edge_hit
+        );
+        uart_comm_send_feedback(&fb);
+    }
+
+    // 3. ĐỌC CHÂN AN TOÀN PHẦN CỨNG
+    data_shared.pi_zero_ready = (gpio_get(PIN_PI_ZERO_READY) == 0);
+
+    // 4. GIÁM SÁT MẤT TÍN HIỆU
+    bool comm_lost = (s_last_rx_time == 0) || (now - s_last_rx_time > RF_WATCHDOG_TIMEOUT_MS);
+    if (comm_lost || !data_shared.pi_zero_ready) {
+        data_shared.joy_x        = 0;
+        data_shared.joy_y        = 0;
+        data_shared.is_connected = false;
+    }
+}
+
+// hàm này tính pid buồng hút
+static void control_vacuum_pid(float current_delta_kpa) {
+    // Nếu hệ thống chưa arm hoặc có lệnh tắt quạt từ tay cầm -> Ngắt quạt
+    if (!cohoatdong) {
+        vacuum_stop(&motor_hut);
+        PID_reset(&P_motor_hut);
+        return;
+    }
+
+    // Lấy độ lớn dương để tính sai số thuận:
+    // Ví dụ: Target = |-10.0| = 10.0 kPa, Hiện tại = |-6.0| = 6.0 kPa
+    // Sai số e = 10.0 - 6.0 = +4.0 kPa -> PID tăng thêm công suất quạt
+    float target_mag = fabsf(VACUUM_TARGET_DELTA_KPA);
+    float current_mag = (current_delta_kpa < 0.0f) ? fabsf(current_delta_kpa) : 0.0f;
+
+    // Tính toán công suất ngõ ra (dải giới hạn 0.0f đến 100.0f %)
+    float pump_pwm = PID_Compute(&P_motor_hut, target_mag, current_mag);
+
+    // Giới hạn công suất sàn tối thiểu (ví dụ 40%) để BLDC không bị khựng/tắt lịm
+    if (pump_pwm < GIOI_HAN_DUOI_PWM_PUMP) {
+        pump_pwm = GIOI_HAN_DUOI_PWM_PUMP;
+    }
+
+    // Xuất xung PWM điều khiển quạt hút (PWM thuận cùng chiều)
+    vacuum_set_power(&motor_hut, pump_pwm);
+}
+
+// Hàm xem pi zero đã sẵn sàng chưa
+bool pizero_ready_init(uint32_t timeout_ms) {
+    
+    gpio_init(PIN_PI_ZERO_READY);
+    gpio_set_dir(PIN_PI_ZERO_READY, GPIO_IN);
+    gpio_pull_up(PIN_PI_ZERO_READY);
+    sleep_us(10); // Chờ ổn định mức điện áp kéo lên
+
+
+    uint32_t start_time = to_ms_since_boot(get_absolute_time());
+    while ((to_ms_since_boot(get_absolute_time()) - start_time) <= timeout_ms) {
+        if (gpio_get(PIN_PI_ZERO_READY) == 0) {
+            return true;
+        }
+        sleep_ms(10);
+    }
+
+    // Hết thời gian chờ mà Pi Zero vẫn chưa sẵn sàng
+    return false;
+}
+
+
+void core1_motion_entry(void) {
+    // Vận tốc góc tối đa tương ứng khi đẩy Joystick 100% (ví dụ: 150 RPM sau hộp số)
+    const float MAX_RPM = 50.0f;
+
+    uint32_t last_pid_time = to_ms_since_boot(get_absolute_time());
+
+    while (1) {
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+
+        task_process_pressure(now);
+        
+        // Chạy vòng lặp đúng chu kỳ định thời cố định (20ms)
+        uint32_t dt_ms = now - last_pid_time;
+        if (dt_ms >= SAMPLE_TIME_PID_MS) {
+            last_pid_time = now;
+            float dt_s = (float)dt_ms * 0.001f;
+
+            // 1: ĐỌC VẬN TỐC THỰC TỪ ENCODER
+            float rpm_trai_fb = Encoder_to_rpm(&encA_trai, dt_s);
+            float rpm_phai_fb = Encoder_to_rpm(&encA_phai, dt_s);
+
+            // Cập nhật giá trị đo được vào vùng nhớ chia sẻ để Core 0 có thể đọc
+            data_shared.act_rpm_trai = rpm_trai_fb;
+            data_shared.act_rpm_phai = rpm_phai_fb;
+
+            // 2: KIỂM TRA ĐIỀU KIỆN AN TOÀN TỐI CAO
+            bool safety_ok = cohoatdong && 
+                             data_shared.pi_zero_ready && 
+                             data_shared.is_connected && 
+                             data_shared.vacuum_safe && 
+                             !data_shared.btn_emergency;
+
+            if (!safety_ok) {
+                // Khẩn cấp: Phanh dừng cả 2 động cơ và xóa tích phân PID
+                motor_hbridge_brake(&motor_trai);
+                motor_hbridge_brake(&motor_phai);
+                PID_reset(&P_motor_trai);
+                PID_reset(&P_motor_phai);
+
+                data_shared.set_rpm_trai = 0.0f;
+                data_shared.set_rpm_phai = 0.0f;
+                continue;
+            }
+
+            // BƯỚC 3: XỬ LÝ BIÊN KÍNH & GIẢI MÃ JOYSTICK
+            int8_t cmd_x = data_shared.joy_x;
+            int8_t cmd_y = data_shared.joy_y;
+
+            // Nếu người dùng đã gạt cần lùi đáng kể (joy_y < -15), tự giải phóng cờ chạm mép
+            if (bien_stop && cmd_y < -15) {
+                bien_stop = false;
+            }
+
+            // Kiểm tra trạng thái mép kính
+            bool edge_hit = limit_switch_is_touched() || bien_stop;
+
+            // Nếu chạm mép kính mà Joystick vẫn đòi tiến -> Khóa chiều tiến, chỉ cho lùi/quay
+            if (edge_hit && cmd_y > 0) {
+                cmd_y = 0;
+            }
+
+            // Giải mã tín hiệu thành tỉ lệ vi sai 2 bánh (-1.0f đến +1.0f)
+            TrackVelocity_t dieukhien = dieukhien_visai_robot(cmd_x, cmd_y);
+
+            // Quy đổi sang vận tốc góc mục tiêu (RPM)
+            float target_rpm_l = dieukhien.left_target * MAX_RPM;
+            float target_rpm_r = dieukhien.right_target * MAX_RPM;
+
+            data_shared.set_rpm_trai = target_rpm_l;
+            data_shared.set_rpm_phai = target_rpm_r;
+
+            // TÍNH TOÁN PID VÀ XUẤT PWM CHO BTS7960
+            // Vì encoder 1 pha chỉ đo độ lớn (dương), ta gán dấu theo chiều quay mục tiêu
+            if (target_rpm_l < 0.0f) rpm_trai_fb = -rpm_trai_fb;
+            if (target_rpm_r < 0.0f) rpm_phai_fb = -rpm_phai_fb;
+
+            // Tính toán đầu ra công suất (-100% đến +100%)
+            float pwm_left_out  = PID_Compute(&P_motor_trai, target_rpm_l, rpm_trai_fb);
+            float pwm_right_out = PID_Compute(&P_motor_phai, target_rpm_r, rpm_phai_fb);
+
+            // Nếu không có lệnh di chuyển (target = 0), dừng ngắt xung hoàn toàn
+            if (fabsf(target_rpm_l) < 0.5f && fabsf(target_rpm_r) < 0.5f) {
+                motor_hbridge_brake(&motor_trai);
+                motor_hbridge_brake(&motor_phai);
+                PID_reset(&P_motor_trai);
+                PID_reset(&P_motor_phai);
+            } else {
+                motor_set_speed(&motor_trai, pwm_left_out);
+                motor_set_speed(&motor_phai, pwm_right_out);
+            }
+        }
+    }
+}
+
+
+int main() {
+    // Khởi tạo thư viện gpio
+    stdio_init_all();
+    sleep_ms(1500);
+
+    // Khởi tạo các module động cơ
+    vacuum_motor_init(&motor_hut, PIN_PWM_PUMP, VACUUM_PWM_FREQ_HZ, PIN_UNUSED, 0);
+    motor_hbridge_init(&motor_trai, PIN_PWM_FORWARD_LEFT, PIN_PWM_REVERSE_LEFT, MOTOR_PWM_FREQ_HZ);
+    motor_hbridge_init(&motor_phai, PIN_PWM_FORWARD_RIGHT, PIN_PWM_REVERSE_RIGHT, MOTOR_PWM_FREQ_HZ);
+
+    // khởi tạo các module tính tốc độ
+    Encoder_init(&encA_trai, PIN_ENC_A_LEFT, ENCODER_PPR_LEFT);
+    Encoder_init(&encA_phai, PIN_ENC_A_RIGHT, ENCODER_PPR_RIGHT);
+
+    // pid
+    PID_Init(&P_motor_trai, KP_LEFT, KI_LEFT, KD_LEFT, SAMPLE_TIME_PID_S);
+    PID_SetOutputLimits(&P_motor_trai, -100.0f, 100.0f);
+
+    PID_Init(&P_motor_phai, KP_RIGHT, KI_RIGHT, KD_RIGHT, SAMPLE_TIME_PID_S);
+    PID_SetOutputLimits(&P_motor_phai, -100.0f, 100.0f);
+
+    PID_Init(&P_motor_hut, KP_PUMP, KI_PUMP, KD_PUMP, SAMPLE_TIME_PID_S);
+    PID_SetOutputLimits(&P_motor_hut, 0.0f, 100.0f);
+
+    // Khởi tạo giao tiếp UART với Waveshare RP2040-Zero
+    uart_comm_init(UART_PIZERO_ID, UART_PIZERO_BAUD, PIN_PICO_UART_TX, PIN_PICO_UART_RX);
+
+    // Kiểm tra xem Pi Zero đã sẵn sàng chưa (GP19 = LOW)
+    module_init.uart_ok = pizero_ready_init(1000); // Chờ 1 giây
+
+    // Giao thức cảm biến I2C
+    module_init.imu_ok = i2c_imu_prepare(i2c0, PIN_BMI088_SDA, PIN_BMI088_SCL, BMI088_ACCEL_ADDR, BMI088_GYRO_ADDR);
+
+    // Khởi tạo cảm biến áp suất ADC
+    module_init.pressure_ok = pressure_sensor_init(PIN_PRESSURE_ADC, PRESSURE_VREF_ACTUAL, PRESSURE_V_OFFSET, 1, 16, 500);
+
+    // Đăng ký ngắt cho cảm biến biên và Encoder
+    gpio_set_irq_enabled_with_callback(PIN_LSW_1, GPIO_IRQ_EDGE_FALL, true, &centralized_gpio_irq_callback);
+    gpio_set_irq_enabled(PIN_LSW_2, GPIO_IRQ_EDGE_FALL, true);
+    gpio_set_irq_enabled(PIN_LSW_3, GPIO_IRQ_EDGE_FALL, true);
+    gpio_set_irq_enabled(PIN_LSW_4, GPIO_IRQ_EDGE_FALL, true);
+
+    gpio_set_irq_enabled(PIN_ENC_A_LEFT, GPIO_IRQ_EDGE_RISE, true);
+    gpio_set_irq_enabled(PIN_ENC_A_RIGHT, GPIO_IRQ_EDGE_RISE, true);
+
+    // khởi tạo cảm biến biên
+    limit_switch_init(lsw_pins, emergency_edge_callback);
+
+    // Đọc giá trị áp suất khí quyển cơ sở
+    p_air_kpa = get_pressure_air();
+
+    // -------chương trình kiểm tra hàm khởi tạo---------chờ khởi động
+    boot_manager_init_pins(&den_coi_nut); // khởi tạo đèn còi báo
+    boot_manager_verify_hardware(&den_coi_nut, &module_init); // hàm kiểm tra module khởi động
+
+    // Chờ áp robot vào kính, rồi nhấn giữ nút để bật hệ thống buồng hút
+    cohoatdong = boot_manager_arm_vacuum_system(&den_coi_nut, p_air_kpa, 1500, -20.0f, start_vacuum, pressure_sensor_read_kpa);
+
+    // VÒNG LẶP ĐIỀU KHIỂN CHÍNH CORE 0
+    multicore_launch_core1(core1_motion_entry); // kích hoạt Core 1 chạy PID bánh xích
+
+    while (1) {
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+
+        task_process_imu(now);
+        task_process_pizero_uart(now); // Task xử lý UART với Pi Zero thay cho NRF24
+    }
+
+    return 0;
+}
